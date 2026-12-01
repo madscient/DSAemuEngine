@@ -174,7 +174,7 @@ Y8960SCC_reset (Y8960SCC * scc)
 
   for (i = 0; i < 5; i++)
   {
-    for (j = 0; j < 5; j++)
+    for (j = 0; j < 32; j++)
       scc->wave[i][j] = 0;
     scc->count[i] = 0;
     scc->freq[i] = 0;

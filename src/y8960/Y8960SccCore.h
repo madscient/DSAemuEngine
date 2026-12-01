@@ -15,7 +15,7 @@
    Two fixes against emu2212 v1.16, which emu2212 v1.18 makes the same way:
    the rate converter (quality 1) keeps the ratio of the output rate to the
    SCC's clock / 2 exact, and in the standard SCC layout 9890h-989Fh mirror
-   9880h-988Fh.
+   9880h-988Fh. The reset clears every waveform whole, as in emu2212 v1.17.
 */
 #ifndef _Y8960_SCC_CORE_H_
 #define _Y8960_SCC_CORE_H_

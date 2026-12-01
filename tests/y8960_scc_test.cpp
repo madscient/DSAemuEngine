@@ -350,6 +350,52 @@ void testMirror() {
           playPlain(false, both) == playPlain(false, notes(false)));
 }
 
+// 鳴らした後にリセットし、周波数・音量・イネーブルだけを書き直す。波形が残っていればその音が出る
+std::vector<int32_t> playAfterReset(bool fork, bool reset) {
+    Regs settings;
+    for (const Reg& r : notes(false))
+        if (r.off >= 0x80) settings.push_back(r);
+    std::vector<int32_t> out(kFrames);
+    if (fork) {
+        Y8960SCC* scc = Y8960SCC_new(kClock, kRate);
+        Y8960SCC_set_type(scc, Y8960SCC_STANDARD);
+        Y8960SCC_set_quality(scc, 1);
+        Y8960SCC_reset(scc);
+        auto write = [&](uint32_t a, uint32_t v) { Y8960SCC_write(scc, a, v); };
+        activate(false, write);
+        for (const Reg& r : notes(false)) write(window(false) + r.off, r.val);
+        for (int i = 0; i < kFrames; ++i) Y8960SCC_calc(scc);
+        if (reset) Y8960SCC_reset(scc);
+        activate(false, write);
+        for (const Reg& r : settings) write(window(false) + r.off, r.val);
+        for (int32_t& s : out) s = Y8960SCC_calc(scc);
+        Y8960SCC_delete(scc);
+    } else {
+        SCC* scc = SCC_new(kClock, kRate);
+        SCC_set_type(scc, SCC_STANDARD);
+        SCC_set_quality(scc, 1);
+        SCC_reset(scc);
+        auto write = [&](uint32_t a, uint32_t v) { SCC_write(scc, a, v); };
+        activate(false, write);
+        for (const Reg& r : notes(false)) write(window(false) + r.off, r.val);
+        for (int i = 0; i < kFrames; ++i) SCC_calc(scc);
+        if (reset) SCC_reset(scc);
+        activate(false, write);
+        for (const Reg& r : settings) write(window(false) + r.off, r.val);
+        for (int32_t& s : out) s = SCC_calc(scc);
+        SCC_delete(scc);
+    }
+    return out;
+}
+
+void testResetClearsWave() {
+    const std::vector<int32_t> fork = playAfterReset(true, true);
+    check("reset clears all 32 bytes of every waveform, as the plain emu2212 does",
+          allZero(fork) && fork == playAfterReset(false, true));
+    check("  (without the reset the old waveforms are heard)",
+          rms(playAfterReset(true, false)) > 100.0);
+}
+
 }  // namespace
 
 int main() {
@@ -360,6 +406,7 @@ int main() {
     testEdges();
     testPitch();
     testMirror();
+    testResetClearsWave();
 
     std::printf("%s (%d failed)\n", g_fails ? "FAILED" : "PASSED", g_fails);
     return g_fails ? 1 : 0;
