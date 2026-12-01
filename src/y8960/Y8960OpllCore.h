@@ -17,6 +17,9 @@
    same position, so it also covers the Y8960OPLL_calcStereo fix of v1.6.3.
    The other changes of v1.6.x (save state, reset, tables, OPLL_calc speedup)
    are not carried over.
+
+   Follows the Y8960 RTL where emu2413 differs: no decay step is added while
+   the envelope sits at SL, so SL = 0 holds the peak whatever DR is.
 */
 #ifndef _Y8960_OPLL_CORE_H_
 #define _Y8960_OPLL_CORE_H_
