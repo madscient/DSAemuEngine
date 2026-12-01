@@ -13,9 +13,7 @@
    the FM part: the top cymbal takes the phases 080h / 280h, register 01h
    keeps only b5, writes to E0h-F5h are kept while b5 is 0 and applied when
    it is set, the status reads 1 in bits 2 and 1, and reading the data port
-   gives the ADPCM data for 0Fh and FFh otherwise. With the rhythm on and
-   CON = 1 the BD is the carrier alone, which the real chips and the RTL
-   share and emu8950 does not.
+   gives the ADPCM data for 0Fh and FFh otherwise.
 
    The ADPCM follows the RTL and is rewritten (see Y8960Opl2exAdpcm.c). Its
    sample memory is a list of blocks handed in from outside
@@ -31,7 +29,9 @@
    does (see Y8960Opl2exAdpcm.c), and the rate converter, the output timing and
    the 4.12 fixed-point pan_fine are those of v1.2.3. The converter takes L and
    R at the same position, so it also covers the Y8960OPL_calcStereo fix of
-   v1.2.2. The save state functions of v1.2.x are not carried over.
+   v1.2.2. The save state functions of v1.2.x are not carried over. With the
+   rhythm on and CON = 1 the BD is the carrier alone, as on the real chips,
+   in the RTL and in v1.2.5.
 */
 #ifndef _Y8960_OPL2EX_CORE_H_
 #define _Y8960_OPL2EX_CORE_H_

@@ -631,8 +631,8 @@ Regs beforeKeys(Regs notes, const Regs& extra) {
     return notes;
 }
 
-// OPL2EX の FM は、Y8960 の RTL に合わせたところ (CY の位相、リズムの BD の CON = 1、
-// 01h の扱い) のほかは素の OPL2 と同じ
+// OPL2EX の FM は、Y8960 の RTL に合わせたところ (CY の位相、01h の扱い) のほかは
+// 素の OPL2 と同じ
 void testOpl2exFm() {
     constexpr uint8_t kNoCymbal = 0x1F & ~0x02;
     Out opl2   = play("OPL2",   oplNotes(true, true, kNoCymbal));
@@ -679,8 +679,17 @@ void testOpl2exFm() {
     Out bdEx = play("OPL2EX", bd);
     check("OPL2EX: with the rhythm on and CON = 1 the BD is the carrier alone",
           audible(bdEx) && same(bdEx, play("OPL2EX", bdMuted)));
-    check("  (the plain OPL2 adds the modulator)",
-          maxDiff(play("OPL2", bd).l, play("OPL2", bdMuted).l) > kSilent);
+    // 同じ音色の ch6 をメロディで鳴らすと CON = 1 で変調器が足されるので、黙らせた差が出る
+    auto asMelody = [](Regs r) {
+        r.back() = { 0xBD, 0x00 };
+        r.push_back({ 0xB6, 0x31 });
+        return r;
+    };
+    check("  (as a melody channel with CON = 1 the modulator is heard)",
+          maxDiff(play("OPL2EX", asMelody(bd)).l, play("OPL2EX", asMelody(bdMuted)).l) > kSilent);
+    Out bdPlain = play("OPL2", bd);
+    check("OPL2: with the rhythm on and CON = 1 the BD is the carrier alone as well",
+          audible(bdPlain) && same(bdPlain, play("OPL2", bdMuted)));
 }
 
 void testOpl2exAdpcm() {
@@ -1003,12 +1012,6 @@ Regs sccexPans(uint8_t pan) {
     return r;
 }
 
-// SCCEX はレート変換の比を正確に保ち、素の SCC (emu2212) は 2^31 / (clock / 2) の切り捨てで
-// 少し高く鳴る。両者が同じ音になるのは、emu2212 の比も正確になる組 (clock / 2 と rate が
-// ともに 2^31 を割り切る) に限るので、素の SCC との突き合わせはその組で行う
-constexpr uint32_t kExactClock = 4194304;  // clock / 2 = 2^21
-constexpr uint32_t kExactRate = 32768;     // 2^15
-
 Out playAt(const char* chip, uint32_t clock, uint32_t rate, const Regs& regs, uint32_t frames = kFrames) {
     Engine e(rate);
     uint32_t id = e.add(chip, clock);
@@ -1032,30 +1035,36 @@ double measureFrequency(const std::vector<float>& v, uint32_t rate) {
 }
 
 void testSccex() {
-    Out scc = playAt("SCC", kExactClock, kExactRate, sccNotes());
-    Out left = playAt("SCCEX", kExactClock, kExactRate, concat({ sccexPans(1), sccNotes() }));
+    Out scc = play("SCC", sccNotes());
+    Out left = play("SCCEX", concat({ sccexPans(1), sccNotes() }));
     check("SCCEX: hard left sounds exactly as the plain SCC", audible(scc) && sameOnLeft(left, scc));
-    Out right = playAt("SCCEX", kExactClock, kExactRate, concat({ sccexPans(255), sccNotes() }));
+    Out right = play("SCCEX", concat({ sccexPans(255), sccNotes() }));
     check("SCCEX: pan 255 is hard right", right.r == scc.l && allZero(right.l));
-    Out slowScc = playAt("SCC", kExactClock / 2, kExactRate, sccNotes());
+    Out slowScc = play("SCC", kClock / 2, sccNotes());
     check("SCCEX: clock means the same as for the SCC chip",
-          sameOnLeft(playAt("SCCEX", kExactClock / 2, kExactRate, concat({ sccexPans(1), sccNotes() })), slowScc) &&
+          sameOnLeft(play("SCCEX", kClock / 2, concat({ sccexPans(1), sccNotes() })), slowScc) &&
           slowScc.l != scc.l);
 
     // 3.579545 MHz・48 kHz で、CH.A の矩形波 (TP = 0FEh) が clock / (32 × (TP + 1)) で鳴る
     const double expected = kClock / (32.0 * (0x0FE + 1));
     const uint32_t twoSeconds = kRate * 2;
     const double exHz = measureFrequency(playAt("SCCEX", kClock, kRate, sccNotes(0x01), twoSeconds).l, kRate);
-    const double plainHz = measureFrequency(playAt("SCC", kClock, kRate, sccNotes(0x01), twoSeconds).l, kRate);
+    const double sharpHz = measureFrequency(
+        playAt("SCCEX", (uint32_t)(kClock * 1.0007), kRate, sccNotes(0x01), twoSeconds).l, kRate);
     check("SCCEX: at 3.579545 MHz the pitch is clock / (32 (TP + 1))", std::fabs(exHz / expected - 1.0) < 1e-4);
-    check("  (the plain SCC plays 0.07% sharp there)", plainHz / expected - 1.0 > 5e-4);
+    check("  (a clock 0.07% higher is told apart)", sharpHz / expected - 1.0 > 5e-4);
 
     // 9890h-989Fh は 9880h-988Fh のミラー
-    Regs mirrored;
-    for (const Reg& r : sccNotes()) mirrored.push_back({ (uint8_t)(r.reg >= 0x80 ? r.reg + 0x10 : r.reg), r.val });
+    Regs mirrored, moved;
+    for (const Reg& r : sccNotes()) {
+        mirrored.push_back({ (uint8_t)(r.reg >= 0x80 ? r.reg + 0x10 : r.reg), r.val });
+        moved.push_back({ (uint8_t)(r.reg >= 0x80 ? r.reg + 0x20 : r.reg), r.val });
+    }
     check("SCCEX: 9890h-989Fh mirror 9880h-988Fh",
           same(play("SCCEX", mirrored), play("SCCEX", sccNotes())));
-    check("  (the plain SCC drops them)", silent(play("SCC", mirrored)));
+    check("  (moved to 98A0h-98AFh, the same writes are dropped)", silent(play("SCCEX", moved)));
+    check("SCC: 9890h-989Fh mirror 9880h-988Fh as well",
+          same(play("SCC", mirrored), play("SCC", sccNotes())));
 
     Out center = play("SCCEX", sccNotes());
     check("SCCEX: the channels sound on both sides alike until 9900h-9904h are written",
@@ -1074,9 +1083,9 @@ void testSccex() {
     // 分かれるかを見る。番地のずれとチャンネルの取り違えを捕まえる
     bool mapped = true;
     for (int k = 0; k < 5; ++k) {
-        Out split = playAt("SCCEX", kExactClock, kExactRate, concat({ sccexPans(255), sccexPan(k, 1), sccNotes() }));
-        Out only = playAt("SCC", kExactClock, kExactRate, sccNotes((uint8_t)(1 << k)));
-        Out rest = playAt("SCC", kExactClock, kExactRate, sccNotes((uint8_t)(0x1F & ~(1 << k))));
+        Out split = play("SCCEX", concat({ sccexPans(255), sccexPan(k, 1), sccNotes() }));
+        Out only = play("SCC", sccNotes((uint8_t)(1 << k)));
+        Out rest = play("SCC", sccNotes((uint8_t)(0x1F & ~(1 << k))));
         mapped = mapped && audible(only) && split.l == only.l && split.r == rest.l;
     }
     check("SCCEX: 9900h-9904h place channels A-E in that order", mapped);

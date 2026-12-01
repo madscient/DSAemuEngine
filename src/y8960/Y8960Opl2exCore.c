@@ -926,7 +926,7 @@ static void update_output(Y8960OPL *opl) {
     if (!(opl->mask & Y8960OPL_MASK_BD)) {
       /* With CON = 1 the BD is the carrier alone: the modulator still runs
       ** (its feedback goes on) but stays out of the output, as on a real
-      ** YM3812 / Y8950 and in the Y8960's RTL. emu8950 adds it in. */
+      ** YM3812 / Y8950 and in the Y8960's RTL. */
       if (opl->ch_alg[6]) {
         calc_slot_mod(opl, 6);
         out[9] = _RO(calc_slot_car(opl, 6, 0));
