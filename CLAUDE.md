@@ -17,6 +17,8 @@
 
 - **`extern/` の submodule は改造しない。** 改造が要るコアは `src/` の下にフォークし、
   記号を改名して素のコアと同じバイナリに共存させる。由来と差分は `doc/plan.md` に書く
+- **`extern/` の submodule は常に上流の最新に追従する**（ユーザーの方針。読み方は `doc/plan.md` の §0
+  「submodule の方針」）
 - **`src/FmEngineApi.h` は FMEngineTest の `include/FmEngineApi.h` の写し。** 中身を直接
   直さない。API の仕様の正は同じリポジトリの `docs/FmEngineApi.md`。改訂されたら
   ヘッダを写し直し、エンジンを追随させる。仕様書がヘッダより先に進んでいるときは、
