@@ -209,7 +209,7 @@ YM2413 に、チャンネルごとにプリセット音色のバンクを選ぶ�
   ch7 (`0x57`)、TOM と CYM は ch8 (`0x58`) です
 - 定位を書かなければ全チャンネルが中央で、L と R に同じ音が出ます
 - SL = 0 のスロットは、DR の値によらず、アタックの頂点の音量のまま減衰の段を終えます (Y8960 の
-  RTL と同じ)。`OPLL` チップは、DR が速いと頂点から 1〜2 段 (1 段 0.375dB) 下がってから次の段に移ります
+  RTL と同じ)
 - プリセット音色は 4 バンクとも
   [Copyright free OPLL(x) ROM patches](https://github.com/plgDavid/misc/wiki/Copyright-free-OPLL(x)-ROM-patches)
   から取っています。そのためバンク 0 の音色は `OPLL` チップの音色と完全には一致しません

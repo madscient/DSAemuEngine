@@ -619,30 +619,32 @@ Regs opllVoice(const uint8_t (&v)[8]) {
     return r;
 }
 
-// Y8960 の RTL (IKAOPLL) は、SL の高さにいる間は減衰の段を足さない。素の emu2413 は
-// 減衰に入った直後の 1 回だけ DR の段を足すので、SL = 0 でも DR = 15 なら 2 段下がる。
-// DR が効いていることの対照は素の OPLL ではなく SL = 3 で取る。素の OPLL を対照にすると、
-// 上流が直したときに対照が消える
+// SL の高さにいる間は減衰の段を足さない (Y8960 の RTL (IKAOPLL)、emu2413 v1.7.1)。段を足すと、
+// 減衰に入った直後の 1 回だけ DR の段が入り、SL = 0 でも DR = 15 なら 2 段下がる。
+// DR が効いていることの対照は SL = 3 で取る
 void testOpllexSustainLevel() {
-    // キャリアだけ: モジュレータは TL = 63。キャリアは EGT = 1、AR = 15、RR = 15
-    auto carrier = [](uint8_t dr, uint8_t sl) {
-        const uint8_t v[8] = { 0x21, 0x21, 0x3F, 0x00, 0xFF, (uint8_t)(0xF0 | dr), 0x0F,
-                               (uint8_t)((sl << 4) | 0x0F) };
-        return play("OPLLEX", concat({ opllVoice(v), opllNote(0, 0) }));
-    };
-    // モジュレータを効かせ、キャリアは減衰しない形にする
-    auto modulator = [](uint8_t dr) {
-        const uint8_t v[8] = { 0x21, 0x21, 0x10, 0x00, (uint8_t)(0xF0 | dr), 0xF0, 0x0F, 0x0F };
-        return play("OPLLEX", concat({ opllVoice(v), opllNote(0, 0) }));
-    };
-    Out c0 = carrier(0, 0);
-    check("OPLLEX: SL = 0 keeps the carrier at its peak whatever DR is",
-          audible(c0) && same(carrier(15, 0), c0));
-    Out m0 = modulator(0);
-    check("OPLLEX: SL = 0 keeps the modulator at its peak whatever DR is",
-          audible(m0) && same(modulator(15), m0));
-    check("OPLLEX: with SL = 3, DR still decays the carrier",
-          maxDiff(carrier(15, 3).l, carrier(0, 3).l) > kSilent);
+    for (const char* chip : { "OPLLEX", "OPLL" }) {
+        const std::string name = chip;
+        // キャリアだけ: モジュレータは TL = 63。キャリアは EGT = 1、AR = 15、RR = 15
+        auto carrier = [chip](uint8_t dr, uint8_t sl) {
+            const uint8_t v[8] = { 0x21, 0x21, 0x3F, 0x00, 0xFF, (uint8_t)(0xF0 | dr), 0x0F,
+                                   (uint8_t)((sl << 4) | 0x0F) };
+            return play(chip, concat({ opllVoice(v), opllNote(0, 0) }));
+        };
+        // モジュレータを効かせ、キャリアは減衰しない形にする
+        auto modulator = [chip](uint8_t dr) {
+            const uint8_t v[8] = { 0x21, 0x21, 0x10, 0x00, (uint8_t)(0xF0 | dr), 0xF0, 0x0F, 0x0F };
+            return play(chip, concat({ opllVoice(v), opllNote(0, 0) }));
+        };
+        Out c0 = carrier(0, 0);
+        check(name + ": SL = 0 keeps the carrier at its peak whatever DR is",
+              audible(c0) && same(carrier(15, 0), c0));
+        Out m0 = modulator(0);
+        check(name + ": SL = 0 keeps the modulator at its peak whatever DR is",
+              audible(m0) && same(modulator(15), m0));
+        check(name + ": with SL = 3, DR still decays the carrier",
+              maxDiff(carrier(15, 3).l, carrier(0, 3).l) > kSilent);
+    }
 }
 
 // レート変換器は補間位置を全チャンネルで共有している。calcStereo が L と R を同じ

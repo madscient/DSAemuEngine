@@ -18,8 +18,8 @@
    The other changes of v1.6.x (save state, reset, tables, OPLL_calc speedup)
    are not carried over.
 
-   Follows the Y8960 RTL where emu2413 differs: no decay step is added while
-   the envelope sits at SL, so SL = 0 holds the peak whatever DR is.
+   As in the Y8960 RTL and emu2413 v1.7.1, no decay step is added while the
+   envelope sits at SL, so SL = 0 holds the peak whatever DR is.
 */
 #ifndef _Y8960_OPLL_CORE_H_
 #define _Y8960_OPLL_CORE_H_
