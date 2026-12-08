@@ -52,6 +52,10 @@ set(CORE_SOURCES
 
     # emu2212 のフォーク → SCCEX (Y8960 の SCC)
     src/y8960/Y8960SccCore.c
+
+    # Y8960 の RTL の振る舞いから書いたもの → TRPCM / KEYCLICK
+    src/y8960/Y8960PcmCore.c
+    src/y8960/Y8960KeyClickCore.c
 )
 
 set(ENGINE_SOURCES

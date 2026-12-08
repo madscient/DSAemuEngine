@@ -7,6 +7,7 @@
 //   emu2212  (Konami SCC)             → SCC / SCCP チップ
 //   emu76489 (SN76489 DCSG)          → DCSG チップ
 //   src/y8960 (emu8950 / emu2413 / emu2149 / emu2212 のフォーク) → OPL2EX / OPLLEX / SSGEX / SCCEX チップ (Y8960)
+//   src/y8960 (Y8960 の RTL の振る舞いから書いたもの)          → TRPCM / KEYCLICK チップ (Y8960)
 
 #include "FmEngineApi.h"
 #include "../extern/emu2149/emu2149.h"
@@ -18,6 +19,8 @@
 #include "y8960/Y8960OpllCore.h"
 #include "y8960/Y8960SsgsCore.h"
 #include "y8960/Y8960SccCore.h"
+#include "y8960/Y8960PcmCore.h"
+#include "y8960/Y8960KeyClickCore.h"
 
 #include <cstdlib>
 #include <cstring>
@@ -54,6 +57,8 @@ enum class ChipKind {
     OPLLEX, // y8960    Y8960 拡張 OPLL (チャンネル別プリセット音色バンク)
     SSGEX,  // y8960    Y8960 SSG 部 (YM2149 x2 + チャンネルごとの音量と定位)
     SCCEX,  // y8960    Y8960 SCC (標準の SCC + チャンネルごとの定位)
+    TRPCM,  // y8960    Y8960 の turboR PCM (I/O A4h / A5h)
+    KEYCLICK, // y8960  Y8960 の 1 ビット音 (PPI の I/O AAh / ABh への書き込み)
 };
 
 // =========================================================
@@ -127,6 +132,8 @@ struct ChipEntry {
     Y8960OPLL* opllex = nullptr;
     Y8960SSG*  ssgs[2] = { nullptr, nullptr };
     Y8960SCC*  sccex  = nullptr;
+    Y8960PCM*  trpcm  = nullptr;
+    Y8960KEYCLICK* keyclick = nullptr;
 
     // FmEngine_SetMemoryEx の割り当て
     struct MemMapping {
@@ -173,6 +180,8 @@ struct ChipEntry {
         for (auto& unit : ssgs)
             if (unit) { Y8960SSG_delete(unit); unit = nullptr; }
         if (sccex)  { Y8960SCC_delete(sccex); sccex = nullptr; }
+        if (trpcm)  { Y8960PCM_delete(trpcm); trpcm = nullptr; }
+        if (keyclick) { Y8960KEYCLICK_delete(keyclick); keyclick = nullptr; }
     }
 };
 
@@ -209,6 +218,8 @@ static const ChipDesc kChipTable[] = {
     { "OPLLEX", ChipKind::OPLLEX },  // Y8960 拡張 OPLL
     { "SSGEX",  ChipKind::SSGEX  },  // Y8960 SSG 部
     { "SCCEX",  ChipKind::SCCEX  },  // Y8960 SCC
+    { "TRPCM",  ChipKind::TRPCM  },  // Y8960 turboR PCM
+    { "KEYCLICK", ChipKind::KEYCLICK },  // Y8960 1 ビット音
 };
 static constexpr uint32_t kChipCount = (uint32_t)(sizeof(kChipTable) / sizeof(kChipTable[0]));
 
@@ -406,6 +417,18 @@ static std::unique_ptr<ChipEntry> createChip(
         Y8960SCC_reset(e->sccex);
         Y8960SCC_write(e->sccex, 0x9000, 0x3F);
         break;
+
+    case ChipKind::TRPCM:
+        // clock は二重バッファを 1364 クロックごとに渡す分周器が数えるクロック
+        e->trpcm = Y8960PCM_new(e->clock, sample_rate);
+        if (!e->trpcm) return nullptr;
+        break;
+
+    case ChipKind::KEYCLICK:
+        // 時間で変わるものを持たないので clock は使わない
+        e->keyclick = Y8960KEYCLICK_new();
+        if (!e->keyclick) return nullptr;
+        break;
     }
 
     return e;
@@ -468,6 +491,16 @@ static void chipWrite(ChipEntry& c, uint8_t reg, uint8_t val, uint32_t port) {
         // port 1 の 05h 以降はコアの setChannelPan が範囲外として無視する
         if (port == 0)      Y8960SCC_write(c.sccex, 0x9800 + reg, val);
         else if (port == 1) Y8960SCC_setChannelPan(c.sccex, reg, val);
+        break;
+    case ChipKind::TRPCM:
+        // reg は I/O アドレス
+        if (reg == 0xA4)      Y8960PCM_writeData(c.trpcm, val);
+        else if (reg == 0xA5) Y8960PCM_writeControl(c.trpcm, val);
+        break;
+    case ChipKind::KEYCLICK:
+        // reg は I/O アドレス
+        if (reg == 0xAA)      Y8960KEYCLICK_writePortC(c.keyclick, val);
+        else if (reg == 0xAB) Y8960KEYCLICK_writeControl(c.keyclick, val);
         break;
     }
 }
@@ -534,6 +567,13 @@ static void chipCalcStereo(ChipEntry& c, float& out_l, float& out_r) {
         break;
     case ChipKind::SCCEX:
         Y8960SCC_calcStereo(c.sccex, buf);
+        break;
+    // どちらも Y8960 のミキサーで L と R に同じ大きさで足される (定位を持たない)
+    case ChipKind::TRPCM:
+        buf[0] = buf[1] = Y8960PCM_calc(c.trpcm);
+        break;
+    case ChipKind::KEYCLICK:
+        buf[0] = buf[1] = Y8960KEYCLICK_calc(c.keyclick);
         break;
     }
     out_l += (float)buf[0] * kOutputScale * c.gain_l;

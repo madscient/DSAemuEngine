@@ -359,7 +359,7 @@ std::function<void(Engine&, uint32_t)> withAdpcm(const Regs& regs, bool load = t
 // ---------------------------------------------------------
 const char* const kChips[] = {
     "SSG", "OPLL", "OPLLP", "OPLLX", "VRC7", "Y8950", "OPL", "OPL2",
-    "SCC", "SCCP", "DCSG", "OPL2EX", "OPLLEX", "SSGEX", "SCCEX",
+    "SCC", "SCCP", "DCSG", "OPL2EX", "OPLLEX", "SSGEX", "SCCEX", "TRPCM", "KEYCLICK",
 };
 constexpr uint32_t kChipCount = sizeof(kChips) / sizeof(kChips[0]);
 
@@ -372,7 +372,7 @@ void testChipList() {
     bool order = (n == kChipCount);
     for (uint32_t i = 0; order && i < n; ++i)
         order = std::strcmp(A.GetSupportedChip(e.h, i), kChips[i]) == 0;
-    check("chip list keeps the old order and appends OPL2EX, OPLLEX, SSGEX, SCCEX", order);
+    check("chip list keeps the old order and appends OPL2EX ... SCCEX, TRPCM, KEYCLICK", order);
 
     // SSGS は利用側で YMZ705 の名前で、レジスタ配置が SSGEX と違う。受け付けると
     // 利用側は YMZ705 の配置で書き込む
@@ -1361,6 +1361,178 @@ void testSetMemoryEx() {
     }
 }
 
+// ---------------------------------------------------------
+//  TRPCM / KEYCLICK (Y8960 の turboR PCM と 1 ビット音)
+// ---------------------------------------------------------
+// 期待値は Y8960 の RTL の値から作る。PCM は 127 − (書いた値) をミキサーで 64 倍し、
+// 1 ビット音は 2^14 の段で足す。エンジンの Y8960 のチップは、RTL のミキサーに入る値の 1/4 で出す
+double pcmLevel(uint8_t x) { return (127.0 - x) * 64 / 4 / 32768; }
+constexpr double kKeyClickOn = 16384.0 / 4 / 32768;
+
+// Y8960 の PCM の分周器が数えるクロックと、二重バッファを渡す間隔 (クロック)
+constexpr uint32_t kPcmClock = 21477270;
+constexpr uint32_t kPcmPeriod = 1364;
+// 48 kHz でちょうど 10 標本ごとに渡すクロック
+constexpr uint32_t kPcmTenSamples = kPcmPeriod * kRate / 10;
+
+bool allEqual(const Out& o, double v) {
+    for (size_t i = 0; i < o.l.size(); ++i)
+        if (o.l[i] != (float)v || o.r[i] != (float)v) return false;
+    return !o.l.empty();
+}
+
+void testTrpcm() {
+    {
+        Engine e;
+        uint32_t id = e.add("TRPCM", kPcmClock);
+        e.write(id, { { 0xA4, 0x00 } });
+        check("TRPCM: muted after reset, whatever A4h holds", allEqual(e.render(), 0.0));
+    }
+    {
+        Out twin = play("TRPCM", kPcmClock, { { 0xA5, 0x02 } });
+        Out single = play("TRPCM", kPcmClock, { { 0xA5, 0x03 } });
+        check("TRPCM: unmuted with nothing written gives 0 (the buffers reset to 127)",
+              allEqual(twin, 0.0) && allEqual(single, 0.0));
+    }
+
+    // A5h = 03h: ミュートを外し、二重バッファを使わない
+    bool levels = true;
+    for (uint8_t x : { 0x00, 0x40, 0x7F, 0x80, 0xFF }) {
+        Engine e;
+        uint32_t id = e.add("TRPCM", kPcmClock);
+        e.write(id, { { 0xA5, 0x03 }, { 0xA4, x } });
+        if (!allEqual(e.render(100), pcmLevel(x))) {
+            std::printf("  A4h = %02Xh\n", x);
+            levels = false;
+        }
+    }
+    check("TRPCM: single buffer outputs (127 - A4h) x 16 on L and R", levels);
+    {
+        Engine e;
+        uint32_t id = e.add("TRPCM", kPcmClock);
+        e.write(id, { { 0xA5, 0x03 }, { 0xA4, 0x00 } });
+        Out a = e.render(5);
+        e.write(id, { { 0xA4, 0xFF } });
+        Out b = e.render(5);
+        check("TRPCM: single buffer takes a write from the next sample",
+              allEqual(a, pcmLevel(0x00)) && allEqual(b, pcmLevel(0xFF)));
+    }
+
+    // 二重バッファ (A5h = 02h)。A4h は、リセットから 1364 クロックごとに出力へ渡る。
+    // 途中の書き込みは数え直させない
+    {
+        Engine e;
+        uint32_t id = e.add("TRPCM", kPcmTenSamples);
+        e.write(id, { { 0xA5, 0x02 }, { 0xA4, 0x00 } });
+        Out first = e.render(10);
+        Out second = e.render(5);
+        e.write(id, { { 0xA4, 0xFF } });
+        Out held = e.render(5);
+        Out third = e.render(10);
+        check("TRPCM: double buffer hands A4h over every 1364 clocks from reset",
+              allEqual(first, 0.0) && allEqual(second, pcmLevel(0x00)) &&
+              allEqual(held, pcmLevel(0x00)) && allEqual(third, pcmLevel(0xFF)));
+    }
+    // 実際のクロックでは、渡すのが標本の間に落ちる。その標本は前後の値の平均になる
+    {
+        Engine e;
+        uint32_t id = e.add("TRPCM", kPcmClock);
+        e.write(id, { { 0xA5, 0x02 }, { 0xA4, 0x00 } });
+        Out o = e.render(8);
+        const double handover = (double)kPcmPeriod / kPcmClock * kRate;  // 標本の数で 3.048
+        double worst = 0.0;
+        for (int n = 0; n < 8; ++n) {
+            const double share = std::fmin(1.0, std::fmax(0.0, n + 1 - handover));
+            worst = std::fmax(worst, std::fabs(o.l[n] - share * pcmLevel(0x00)));
+        }
+        check("TRPCM: the sample a hand-over falls in is the mean over it",
+              worst <= 0.5 / 32768 + 1e-9 && o.l == o.r);
+    }
+
+    {
+        Engine e;
+        uint32_t id = e.add("TRPCM", kPcmClock);
+        e.write(id, { { 0xA5, 0x01 }, { 0xA4, 0x00 } });
+        Out muted = e.render(5);
+        e.write(id, { { 0xA5, 0x03 } });
+        Out open = e.render(5);
+        e.write(id, { { 0xA5, 0x01 } });
+        Out again = e.render(5);
+        check("TRPCM: A5h b1 = 0 mutes", allEqual(muted, 0.0) && allEqual(open, pcmLevel(0x00)) &&
+                                          allEqual(again, 0.0));
+    }
+    // RTL は SEL で録音入力 (無音に固定) を出すつもりで 127 − 0 の直流を出す。こちらは無音にした
+    {
+        Engine e;
+        uint32_t id = e.add("TRPCM", kPcmClock);
+        e.write(id, { { 0xA5, 0x0B }, { 0xA4, 0x00 } });
+        Out single = e.render(100);
+        e.write(id, { { 0xA5, 0x0A } });
+        Out twin = e.render(100);
+        check("TRPCM: SEL (A5h b3) gives silence", allEqual(single, 0.0) && allEqual(twin, 0.0));
+    }
+    {
+        auto run = [](uint8_t a5) {
+            Engine e;
+            uint32_t id = e.add("TRPCM", kPcmClock);
+            e.write(id, { { 0xA5, a5 }, { 0xA4, 0x00 } });
+            Out o = e.render(5);
+            e.write(id, { { 0xA4, 0xC0 } });
+            Out p = e.render(5);
+            o.l.insert(o.l.end(), p.l.begin(), p.l.end());
+            o.r.insert(o.r.end(), p.r.begin(), p.r.end());
+            return o;
+        };
+        Out plain = run(0x03);
+        check("TRPCM: FILT, SMPL and A5h b7-b5 change nothing",
+              !allEqual(plain, 0.0) && same(run(0xF7), plain));
+    }
+    {
+        Engine e;
+        uint32_t id = e.add("TRPCM", kPcmClock);
+        e.write(id, { { 0xA5, 0x03 }, { 0xA4, 0x40 } });
+        for (int r = 0; r < 0x100; ++r)
+            if (r != 0xA4 && r != 0xA5) e.write(id, { { (uint8_t)r, 0x00 } });
+        check("TRPCM: other I/O addresses change nothing", allEqual(e.render(100), pcmLevel(0x40)));
+    }
+}
+
+void testKeyclick() {
+    Engine e;
+    uint32_t id = e.add("KEYCLICK");
+    check("KEYCLICK: silent after reset", allEqual(e.render(100), 0.0));
+
+    auto after = [&](const Regs& regs) {
+        e.write(id, regs);
+        return e.render(10);
+    };
+    check("KEYCLICK: AAh b7 is the bit, 16384 / 4 when 1",
+          allEqual(after({ { 0xAA, 0x80 } }), kKeyClickOn) && allEqual(after({ { 0xAA, 0x7F } }), 0.0));
+    check("KEYCLICK: ABh 0Fh / 0Eh set and reset port C bit 7",
+          allEqual(after({ { 0xAB, 0x0F } }), kKeyClickOn) && allEqual(after({ { 0xAB, 0x0E } }), 0.0));
+    check("KEYCLICK: ABh bit set/reset does not look at b6-b4",
+          allEqual(after({ { 0xAB, 0x7F } }), kKeyClickOn) && allEqual(after({ { 0xAB, 0x70 } }), kKeyClickOn) &&
+          allEqual(after({ { 0xAB, 0x7E } }), 0.0));
+    check("KEYCLICK: ABh bit set/reset of other bits changes nothing",
+          allEqual(after({ { 0xAA, 0x80 }, { 0xAB, 0x0C }, { 0xAB, 0x00 }, { 0xAB, 0x01 } }), kKeyClickOn) &&
+          allEqual(after({ { 0xAA, 0x00 }, { 0xAB, 0x0D }, { 0xAB, 0x03 } }), 0.0));
+    check("KEYCLICK: ABh mode set (b7 = 1) clears port C bit 7",
+          allEqual(after({ { 0xAA, 0x80 }, { 0xAB, 0x82 } }), 0.0) &&
+          allEqual(after({ { 0xAA, 0x80 }, { 0xAB, 0x8F } }), 0.0));
+
+    Regs junk;
+    for (int r = 0; r < 0x100; ++r)
+        if (r != 0xAA && r != 0xAB) junk.push_back({ (uint8_t)r, 0xFF });
+    check("KEYCLICK: other I/O addresses change nothing",
+          allEqual(after(junk), 0.0) && allEqual(after(concat({ { { 0xAA, 0x80 } }, junk })), kKeyClickOn));
+
+    // RTL のミキサーは直流を切るが、こちらは SSG と同じく切らない
+    check("KEYCLICK: the level holds for a second (no DC cut)", allEqual(e.render(kRate), kKeyClickOn));
+
+    check("KEYCLICK: clock is not used",
+          same(play("KEYCLICK", 1, { { 0xAA, 0x80 } }), play("KEYCLICK", kClock, { { 0xAA, 0x80 } })));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1385,6 +1557,8 @@ int main(int argc, char** argv) {
     testSccex();
     testMemoryApi();
     testSetMemoryEx();
+    testTrpcm();
+    testKeyclick();
 
     std::printf("%s (%d failed)\n", g_fails ? "FAILED" : "PASSED", g_fails);
     return g_fails ? 1 : 0;

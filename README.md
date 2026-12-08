@@ -4,7 +4,8 @@
 [digital-sound-antiques](https://github.com/digital-sound-antiques) の各エミュレーションコアを  
 Git submodule として統合した共有ライブラリ (DLL / .so / .dylib) です。  
 [Y8960](https://github.com/hra1129/Y8960_Cartridge) カートリッジの拡張 OPL2 部・拡張 OPLL 部・SSG 部・SCC も、
-emu8950 / emu2413 / emu2149 / emu2212 を改造したコアで提供します。
+emu8950 / emu2413 / emu2149 / emu2212 を改造したコアで提供します。Y8960 の turboR PCM と 1 ビット音は、
+Y8960 のハードウェアの振る舞いに合わせて書いたコアで提供します。
 
 ## 統合コア (submodules)
 
@@ -24,6 +25,8 @@ emu8950 / emu2413 / emu2149 / emu2212 を改造したコアで提供します。
 | `src/y8960/Y8960OpllCore.*` | emu2413 v1.5.9 (レート変換と出力のタイミングは v1.6.4 と同じ。SL の高さでは減衰の段を足さない) | 拡張 OPLL 部 (チャンネル別プリセット音色バンク) | `OPLLEX` |
 | `src/y8960/Y8960SsgsCore.*` | emu2149 v1.42 | SSG 部 (YM2149 × 2 + チャンネルごとの音量と定位) | `SSGEX` |
 | `src/y8960/Y8960SccCore.*` | emu2212 v1.16 (レート変換の比を正確にし、`0x90–0x9F` をミラーにした) | SCC (標準の SCC + チャンネルごとの定位) | `SCCEX` |
+| `src/y8960/Y8960PcmCore.*` | なし (新しく書いた) | turboR PCM | `TRPCM` |
+| `src/y8960/Y8960KeyClickCore.*` | なし (新しく書いた) | 1 ビット音 (PPI のポート C の bit7) | `KEYCLICK` |
 
 `extern/` の submodule は改造せず、そのまま `SSG` / `OPL2` / `Y8950` / `OPLL` などに使います。
 
@@ -46,6 +49,8 @@ emu8950 / emu2413 / emu2149 / emu2212 を改造したコアで提供します。
 | `OPLLEX` | Y8960 拡張 OPLL 部 (YM2413 + 音色バンク) | clock / 72 |
 | `SSGEX`  | Y8960 SSG 部 (YM2149 × 2) | clock / 8 (1.789772 MHz で 223,721 Hz) |
 | `SCCEX`  | Y8960 SCC (Konami SCC + 定位) | clock / 2 |
+| `TRPCM`  | Y8960 turboR PCM | 出力のレート (二重バッファの受け渡しは clock / 1364。21.47727 MHz で 15,746 Hz) |
+| `KEYCLICK` | Y8960 1 ビット音 | 出力のレート (clock は使わない) |
 
 `FmEngine_GetSupportedChip` はこの表の順にチップ名を返します。
 ネイティブレートは、チップのコアが内部で音を生成するレートです。
@@ -75,6 +80,7 @@ DSAemuEngine/
 │   ├── FmEngineApi.h         ← API ヘッダ (FMEngineTest と共通)
 │   ├── DSAemuEngine.cpp      ← エンジン実装
 │   └── y8960/                ← OPL2EX / OPLLEX / SSGEX / SCCEX 用のコア (emu8950 / emu2413 / emu2149 / emu2212 の改造版)
+│                               と TRPCM / KEYCLICK 用のコア
 └── tests/
     ├── api_test.cpp          ← DLL を実行時にロードして叩く試験
     ├── y8960_scc_test.cpp    ← SCCEX 用のコアを直接叩く試験
@@ -143,7 +149,8 @@ cd <FMEngineTest_dir>
 各 submodule はそれぞれのライセンスに従います。  
 `emu2149`, `emu2413`, `emu8950`, `emu2212`, `emu76489` はすべて **MIT License** です。
 
-`src/y8960/` のコアは emu8950 / emu2413 / emu2149 / emu2212 を改造したもので、元と同じ **MIT License** です。
+`src/y8960/` のコアは emu8950 / emu2413 / emu2149 / emu2212 を改造したもの (元と同じ **MIT License**) と、
+新しく書いたもの (`Y8960PcmCore.*`、`Y8960KeyClickCore.*`、`Y8960Pan.h`。**MIT License**) です。
 ただし `src/y8960/Y8960OpllCore.c` のプリセット音色データは
 "Copyright free OPLL(x) ROM patches" (David Viens, Hubert Lamontagne) によるもので、
 **CC BY-SA** に従います。
