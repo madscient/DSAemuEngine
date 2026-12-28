@@ -61,6 +61,10 @@ Nuked-OPLL と同じ手順で走らせて比べた。形は Nuked-OPLL と同じ
 `build/keep/` に置き、`46c2fbe` から音が変わるチップの見込みを伝えた。同じ日に測った結果が返り、見込みに無い変化（BD の
 2 区間と、余韻の小さな差）は、どれも意図した修正の結果だった。対照は新しい DLL で差し替えになる（§5.25）。
 
+**2026-12-28**: ユーザーの依頼「emu2413に、YM2420(OPLL2)エミュレーションが実装されたので、engineとしてもOPLL2インスタンスを
+外に出せるようにする」で、チップ `OPLL2` を足した（§3.14、試験と判別力は §5.26）。submodule は動かしていない（v1.7.1 が
+上流の既定ブランチの先頭のままで、YM2420 の種別は v1.7.0 から入っている）。
+
 **submodule の方針**（ユーザー、2026-12-07）: ユーザーの言葉は「サブモジュールは常に上流の最新に追従する方針」。
 こちらの読みは 2 つ（ユーザーには報告で伝えた）。「最新」は既定ブランチの先頭（2026-12-02 に emu2149 を既定の `main` に
 合わせると決めたのと揃う。§5.21）。上流が進んだら、上げるかは聞かずに上げ、上げたことを報告する。
@@ -79,8 +83,9 @@ Nuked-OPLL と同じ手順で走らせて比べた。形は Nuked-OPLL と同じ
   `FmEngine_SetMemoryEx`）。名前で指定する。`Y8950` は `ADPCM_B` / `ADPCM_B_ROMMODE`、
   `OPL2EX` は `ADPCM_B`。`FmEngine_SetMemoryEx` は `OPL2EX` が仕様どおり、`Y8950` は
   制限付き（§3.7）
+- YM2420 の `OPLL2`（§3.14。2026-12-28）。素の emu2413 の種別を替えただけ
 - FmEngineApi の部位ゲイン（任意エクスポート 4 関数）。名前で指定する。部位を持つのは
-  `OPLL` / `OPLLP` / `OPLLX` / `VRC7`（`MELODY` / `RHYTHM`。§3.3）。`OPLLEX` は部位を
+  `OPLL` / `OPLLP` / `OPLLX` / `VRC7` / `OPLL2`（`MELODY` / `RHYTHM`。§3.3）。`OPLLEX` は部位を
   出さない（2026-10-03 ユーザー決定。§6.1）
 - `FmEngine_AddChip` は `clock` = 0 を受け付けない。既定のクロックは持たない（§3.8）
 - `FmEngine_GetNativeRate` はエクスポートしない（仕様から外れた。§3.9）
@@ -88,7 +93,7 @@ Nuked-OPLL と同じ手順で走らせて比べた。形は Nuked-OPLL と同じ
   emu2413（v1.6.4）と emu8950（v1.2.3）は上流の修正。フォーク（`OPL2EX` / `OPLLEX`）は
   それぞれの変換器を写した。エンジン側の回避策は取り除いた（§5.9〜§5.11）
 - emu2413 の submodule は v1.7.1（`cfcf038`。2026-12-07 に v1.7.0 の `01e190e` から上げた。§5.22）。v1.7.0 で
-  増えたのは YM2420 の種別だけで、エンジンは使わない（§5.21）。v1.7.1 は SL の高さで減衰の段を足さない（§9.7）。
+  増えたのは YM2420 の種別だけで、`OPLL2` が使う（§3.14、§5.21）。v1.7.1 は SL の高さで減衰の段を足さない（§9.7）。
   `OPLLEX` のフォークには v1.6.4 の変換器を入れ、素の `OPLL` と揃えた（§3.1、§5.11）
 - emu8950 の submodule は v1.2.5（`9948248`。2026-12-01 に v1.2.4 の `bf9f011` から上げた）。
   ADPCM は再生が止まると 0 を出す（v1.2.2 から）。PCM BSY は `07h` の START に従う（v1.2.4 から。
@@ -104,7 +109,7 @@ Nuked-OPLL と同じ手順で走らせて比べた。形は Nuked-OPLL と同じ
   ユーザー決定（§6.11）
 - Y8960 の turboR PCM `TRPCM` と 1 ビット音 `KEYCLICK`（§3.12、§3.13。2026-12-08）。コアは
   `src/y8960/Y8960PcmCore.{c,h}` と `Y8960KeyClickCore.{c,h}` で、どの emu のフォークでもない。`reg` は I/O アドレス
-- `tests/api_test.cpp`（173 項目。2026-12-08 の数。§5.23）、`tests/y8960_scc_test.cpp`（31 項目。SCC のコアを直接叩く）、
+- `tests/api_test.cpp`（183 項目。2026-12-28 の数。§5.26）、`tests/y8960_scc_test.cpp`（31 項目。SCC のコアを直接叩く）、
   `tests/y8960_adpcm_test.cpp`（48 項目。OPL2EX の ADPCM のコアを直接叩く）と CTest への登録
   （後の 2 本は 2026-12-01 の数。§5.18〜§5.20）
 
@@ -182,6 +187,7 @@ Y8960 の仕様の変更は、同じチップを扱う他のリポジトリ
   決まるまでは音源の機能だけ（2026-10-19 のユーザー依頼。§3.11）。同じ日に仕様書に番地が載り、
   `SCCEX` としてエンジンのチップにした（2026-10-19 の 2 つ目のユーザー依頼。§6.11）
 - Y8960 の v0.9.19 で足された turboR PCM と 1 ビット音を提供する（2026-12-08 のユーザー依頼。§3.12、§3.13）
+- emu2413 の YM2420 を `OPLL2` として提供する（2026-12-28 のユーザー依頼。§3.14）
 
 **スコープ外**: Y8960 の DCSG / MSX-TIMER / ミキサー、I/O イネーブラと
 メモリマップド I/O の窓（SCC のバンクレジスタを含む）。チップの外の配線はアプリケーションの
@@ -201,6 +207,8 @@ Y8960 の仕様の変更は、同じチップを扱う他のリポジトリ
 | madscient/Y8960emu | `eb0dd4e` | `README.md`、`doc/Y8960emu_Architecture.md`、`src/FmChip.h` | 同じ Y8960 を FmEngineApi で出す ymfm ベースのエンジン。チップ名と「1 回路 = 1 チップ」のモデルを揃えた。`28073e5` 時点で、名前での指定には追随していない（**確認済み(読解)**: `git grep` で `FmEngine_GetMemoryCount` が無い） |
 | madscient/FMEngineTest | `831947d` | `docs/FmEngineApi.md`、`docs/CHANGELOG.md`、`include/FmEngineApi.h` | FmEngineApi の仕様とヘッダの正。`src/FmEngineApi.h` は `include/FmEngineApi.h` の写し。部位ゲインは `58e62da`、外部メモリの割り当ては `98d73ec`、名前での指定と `clock` = 0 の廃止は `0c22d67`、`FmEngine_GetNativeRate` の廃止は `831947d` で読んだ。`ca502c5` の時点で、仕様書とヘッダは `831947d` から変わっていない（**確認済み**: 2 つのコミットの間で 2 ファイルの diff が空） |
 | madscient/YMEngine | `5adcb64`、`f44ff0f` | `src/FmEngineApi.h`、`src/FmEngineApi.cpp` の `FmEngine_AddChip` | 2026-10-03 までの `src/FmEngineApi.h` の写し元（`5adcb64`）。部位ゲインの引数の扱い（§3.3）と `clock` = 0 の判定の順（`f44ff0f`。§3.8）を揃えた先 |
+| madscient/NukedEngine | `18540d7` | `README.md` のチップと部位の表 | YM2420 を `OPLL2` として出す FmEngineApi の先行例。チップ名と部位（`MELODY` / `RHYTHM`）を揃えた（§3.14） |
+| madscient/ymfm-fix | `862a475` | `doc/fork/plan.md` §1.10 | YM2420 のレジスタの配置を Nuked-OPLL と比べた結果と、実チップでまだ測っていない項目の表（§3.14） |
 
 **ヘッダの写しの確かめ方**（**確認済み**: 2026-10-03 に走らせて一致した）: 本リポジトリで
 `git hash-object src/FmEngineApi.h`、FMEngineTest で `git rev-parse 831947d:include/FmEngineApi.h` を
@@ -424,8 +432,8 @@ ADPCM の `reg[]` に置くだけ。`15h`-`1Ah`（DA / AD、I/O、PCM）は `07h
 - `FmEngine_GetPartCount` / `FmEngine_GetPartName` / `FmEngine_SetPartGain` /
   `FmEngine_GetPartGain` をエクスポートする（仕様上は任意で、4 つで組）。部位は名前の
   文字列で指定する（FMEngineTest `0c22d67`。それまでは番号 `FmPart` と `FmEngine_GetPartMask`）
-- 部位を持つのは `OPLL` / `OPLLP` / `OPLLX` / `VRC7`（`MELODY` / `RHYTHM`）。他は 0 個。
-  仕様書の表どおり。`OPLLEX` は部位を出さない（2026-10-03 ユーザー決定。§6.1）
+- 部位を持つのは `OPLL` / `OPLLP` / `OPLLX` / `VRC7` / `OPLL2`（`MELODY` / `RHYTHM`）。他は 0 個。
+  `OPLL2` のほかは仕様書の表どおり（`OPLL2` は表に無い。§3.14）。`OPLLEX` は部位を出さない（2026-10-03 ユーザー決定。§6.1）
 - 名前の表（`kOpllParts`）の添字が `FmEngine_GetPartName` の `index` で、そのまま
   `ChipEntry::part_gain` の添字になる。並びは `MELODY`、`RHYTHM`（仕様は並びを定めない。
   試験は並びに依らない）
@@ -484,7 +492,8 @@ v1.2.3 / v1.6.4）。古い版に
 | 値 | 内容 | 前提 | やり直しの値段 |
 |---|---|---|---|
 | チップ名 | `OPL2EX` / `OPLLEX` | 依頼文と Y8960emu が同じ名前を使っている | `kChipTable`、README、試験、利用側のパッチ |
-| 対応チップの並び | 既存 11 個の後ろに追加 | 既存の index を保存している利用者がいても壊さない | 並べ替えは index の互換を壊す |
+| YM2420 のチップ名 | `OPLL2` | ユーザーの依頼の言葉（2026-12-28）。NukedEngine と FITOM_X が同じ名前を YM2420 に使っている（§3.14） | `kChipTable`、README、試験、利用側のパッチ |
+| 対応チップの並び | 既存 11 個の後ろに追加。その後に足すチップも末尾（`OPLL2` は `KEYCLICK` の後） | 既存の index を保存している利用者がいても壊さない | 並べ替えは index の互換を壊す |
 | クロック | 既定値を持たない。`clock` = 0 は `FM_ERR_INVALID_ARG` | 仕様（FMEngineTest `a17c372`、ユーザー決定）。§3.8 | `FmEngine_AddChip` の 1 行、README、試験の `kClock` |
 | `reg` / `port` | `reg` はレジスタ番号、`port` は無視（他のチップと同じ。`SCCEX` は下の行） | Y8960emu も `port=0` では同じ（**確認済み(読解)**: `src/FmChip.h` の `write`）。`port≠0` の Y8960emu の扱いは**未確認** | 定義を変えると README と利用側 |
 | 部位の名前 | OPLL 系に `MELODY` / `RHYTHM` | 仕様書の表（FMEngineTest `0c22d67`、ユーザー決定） | `kOpllParts`、README、試験 |
@@ -853,6 +862,32 @@ emu2212 のレート変換は間引くだけで（変換の途中のサンプル
 `SSGEX` も RTL のミキサーが切る SSG の直流を切らずに出している。同じ扱いにした。値段: 切るならコアに 1 次の高域通過を
 足し、`api_test` の「1 秒保つ」の項目を書き直す。
 **前提**: §1 のスコープ（ミキサーはアプリケーションの領分）が変わらないこと。
+
+### 3.14 YM2420 — `OPLL2`（2026-12-28）
+
+**コア**: 素の emu2413（v1.7.0 で入った種別 `OPLL_YM2420`）。フォークは要らない。種別で変わるのは、`10h`-`18h` と
+`20h`-`28h` の F-Number と BLOCK の読み方だけ（**確認済み(読解)**: 上流の `a57a04a`）:
+
+| レジスタ | YM2413 | YM2420 |
+|---|---|---|
+| `10h`-`18h` | F-Number b7-0 | b7-5 = BLOCK、b4-0 = F-Number b8-4 |
+| `20h`-`28h` | b5 = SUS、b4 = KEY、b3-1 = BLOCK、b0 = F-Number b8 | b5 = SUS、b4 = KEY、b3-0 = F-Number b3-0 |
+
+**エンジン側**: `createChip` で種別に `OPLL_YM2420`、音色に `OPLL_2413_TONE` を渡す。ほかは `OPLL` と同じ道筋で、部位の
+振り分け（§3.3）も同じ。`clock` は `OPLL` と同じ意味、`port` は見ない。
+
+**外に出る値**（§3.5）: チップ名はユーザーの依頼の言葉どおり `OPLL2`。実装の前に、NukedEngine `18540d7` の `README.md` と
+FITOM_X `c5b89ac` の `core/src/Config.cpp` の名前の表が、同じ名前を YM2420 に使っていると見た（**確認済み(読解)**）。
+並びは末尾（既存の index を壊さない）。部位は `MELODY` / `RHYTHM` で、`OPLL` にも NukedEngine の `OPLL2` にも揃う。
+FMEngineTest の仕様書の部位の表に `OPLL2` は無いが、表は例示で、表に無いチップの名前はエンジンが決めればよい（§6.7）。
+
+**前提**: 内蔵音色が YM2413 と同じであること。emu2413 のヘッダのコメントが「ほかのレジスタと ROM の音色は YM2413 と同じ」と
+書き、エンジンはそれに従った。**実チップでは測られていない**（ymfm-fix `862a475` の `doc/fork/plan.md` §1.10 が、音色と
+テストレジスタを含めて「どれも未測定」としている）。測って違えば、上流への報告と、エンジンが渡す音色の見直しになる。
+
+**利用側で見つけたこと**（FITOM_X `c5b89ac`。**確認済み(読解)**、走らせていない）: メロディの `COPLL2::updateFreq` は YM2420 の
+配置で書くが、リズムの `COPLLRhythm::updateFreq` は YM2413 の配置で書き、`Config.cpp` は `OPLL2` のリズムにもこれを使う。
+`OPLL2` でリズムを鳴らすと、ch6〜8 の F-Number と BLOCK が別の値に読まれる。直すかは FITOM_X の側の作業。
 
 ## 4. 決定事項
 
@@ -1829,7 +1864,8 @@ emu2149 は既定ブランチ `main` に合わせ、上げない（ユーザー�
 v1.7.0 の差分（**確認済み(読解)**: GitHub API の compare）: `OPLL_setChipType()` に YM2420 の種別（2）を足し、
 その種別のときだけ `10h`-`18h`・`20h`-`28h` の F-Number と BLOCK の読み方を変える。`emu2413.h` に列挙
 `OPLL_CHIP_TYPE`（`OPLL_YM2413` = 0、`OPLL_VRC7` = 1、`OPLL_YM2420` = 2）が増えた。種別 0 と 1 の道筋は、
-`0Eh` の判定の `== 1` を `== OPLL_VRC7` に書き換えただけ。エンジンは種別 0 と 1 しか渡さない（`DSAemuEngine.cpp`）。
+`0Eh` の判定の `== 1` を `== OPLL_VRC7` に書き換えただけ。エンジンは種別 0 と 1 しか渡さない（`DSAemuEngine.cpp`。
+2026-12-28 から、`OPLL2` が種別 2 を渡す。§3.14）。
 列挙の名前は `src/` と `tests/` のどこにも無く、ぶつからない（grep で見た）。
 
 **出力の比較**: 上げる前の DLL（`abf0213` のソース）を別名で取っておき、上げた後の DLL と、同じ比較のプログラム
@@ -2057,6 +2093,38 @@ BD の音ではなく、**リズムに切り替わった瞬間に、前のメロ
   区間を実機の録音と比べるときは、前の音の残りが rms と直流に入る
 - 音の変わる修正の影響を見込むときは、書き換わるスロットがリズムの切り替えで別の音になる所（`OPL2EX` の ch6〜8、OPLL 系の
   ch6〜8）も数える
+
+### 5.26 `OPLL2` の試験と判別力（**確認済み**、2026-12-28）
+
+- 変更前の HEAD（`16906c1`）を別のビルドディレクトリで組み、3 本の試験が通ること（`api_test` は 173 項目）を見てから始めた
+- `api_test` に `testOpll2` の 10 項目を足した。`kChips` の末尾にも足したので、チップの一覧・clock 0・部位・外部メモリの
+  項目も `OPLL2` に掛かる。183 項目が Windows（Visual Studio 18 2026 ジェネレータ、x64 Release）と Linux（WSL の Debian、
+  GCC 11.3.0。gcc / g++ を直接呼んだ）で通った。Windows は ctest の 3 本とも、Linux は `api_test` だけを回した
+- 突き合わせの相手は `OPLL`。同じ F-Number と BLOCK を YM2413 の配置で書いた出力と、ビット一致で比べる。書き込みの換算は試験の
+  `toOpll2`。換算を通さない項目として、レジスタの表から手で置いた値（F-Number 122h、BLOCK 4: `92h`・`12h` と `22h`・`19h`）を
+  1 つ持つ
+- 見ているもの: 8 つの BLOCK × F-Number の全ビットの 0 と 1、内蔵音色 15 個、ユーザー音色、鳴っている音への `10h` だけ・`20h` だけの
+  書き込み、SUS と KEY、メロディとリズム、部位ゲイン（部位ごとに L と R で違うゲイン）
+- ほかのチップ: 変更前の `api_test` を変更後の DLL で回すと、落ちたのはチップの一覧の 1 項目だけ（並びに 1 つ増えたため）
+- 公開記号（Linux）: `FmEngine_*` の 19 個と、前と同じ `_M_fill_assign` の弱いシンボル 1 個。警告は `extern/emu2413` の符号の
+  警告 1 件だけで、前と同じ
+
+**判別力**: ソースの写しに変異を 1 つずつ入れて DLL を組み、`api_test` を回した（スクリプトはリポジトリに置いていない）。
+変異なしの対照は 183 項目とも通り、15 の変異のすべてで 1 項目以上が落ちた。
+
+| 変異 | 落ちた項目の数 |
+|---|---|
+| 種別を YM2413 に / VRC7 に | 10 / 10 |
+| 音色を YMF281 の表に / VRC7 の表に | 7 / 8 |
+| 部位の振り分け（`routeOpllParts`）をしない | 9 |
+| 部位を列挙しない | 2 |
+| 一覧の先頭に置く | 1 |
+| emu2413: `1xh` で BLOCK を変えない / BLOCK を b6-4 から読む | 9 / 9 |
+| emu2413: `1xh` の書き込みで F-Number の下位 4 ビットを落とす | 1 |
+| emu2413: `2xh` の書き込みで F-Number b8 を落とす / 下位を 3 ビットにする | 9 / 2 |
+| emu2413: `2xh` でも BLOCK を変える | 9 |
+| emu2413: SUS を見ない | 1 |
+| emu2413: リズムを持たない | 2 |
 
 ## 6. 未決事項
 
@@ -2938,6 +3006,16 @@ RTL は定位の 0 を 1（左端）として扱う（**確認済み(読解)**: 
 3. Nuked-OPLL は madscient/NukedEngine の submodule `cores/opll`（nukeykt/Nuked-OPLL `1269cf5`）を読んだ
 4. 読んで追った添字の対応だけでは確かと言えなかったので、両方のコアを同じ手順で走らせて確かめた（§5.24）
 5. ユーザーの「ok plan.md に書いて」で記録した
+
+### 2026-12-28 — YM2420 を `OPLL2` として足した
+
+1. ユーザーの依頼「emu2413に、YM2420(OPLL2)エミュレーションが実装されたので、engineとしてもOPLL2インスタンスを外に出せるようにする」
+2. 始めた時点の HEAD は `16906c1`、作業ツリーはきれいで、origin と同じだった。5 つの submodule は、どれも上流の既定ブランチより
+   遅れていなかった
+3. チップ名は依頼の言葉にあったので聞かなかった。並び（末尾）と部位は前例（§3.5、§3.3、NukedEngine）に従った
+4. エンジン、`api_test`、README、`doc/chips.md` を直した。判別力は 15 の変異で見た（§5.26）
+5. FITOM_X のリズムのドライバが `OPLL2` でも YM2413 の配置で書くことを見つけ、報告に挙げた（§3.14）。FITOM_X は触っていない
+6. `build/` の DLL は組み直していない（別のビルドディレクトリで組んだ）
 
 ## 9. 上流へ報告した不具合
 

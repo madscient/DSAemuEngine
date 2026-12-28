@@ -31,7 +31,7 @@ set(CORE_SOURCES
     # emu2149  YM2149 / AY-3-8910 PSG → SSG
     extern/emu2149/emu2149.c
 
-    # emu2413  YM2413 OPLL → OPLL / OPLLP / OPLLX / VRC7
+    # emu2413  YM2413 OPLL → OPLL / OPLLP / OPLLX / VRC7 / OPLL2
     extern/emu2413/emu2413.c
 
     # emu8950  Y8950 / YM3526 / YM3812 OPL → Y8950 / OPL / OPL2

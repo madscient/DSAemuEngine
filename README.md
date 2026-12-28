@@ -12,7 +12,7 @@ Y8960 のハードウェアの振る舞いに合わせて書いたコアで提�
 | パス | リポジトリ | チップ | FmEngineApi チップ名 |
 |---|---|---|---|
 | `extern/emu2149`  | [emu2149](https://github.com/digital-sound-antiques/emu2149)   | YM2149 / AY-3-8910 | `SSG` |
-| `extern/emu2413`  | [emu2413](https://github.com/digital-sound-antiques/emu2413)   | YM2413 (OPLL)      | `OPLL` / `OPLLP` / `OPLLX` / `VRC7` |
+| `extern/emu2413`  | [emu2413](https://github.com/digital-sound-antiques/emu2413)   | YM2413 (OPLL) / YM2420 (OPLL2) | `OPLL` / `OPLLP` / `OPLLX` / `VRC7` / `OPLL2` |
 | `extern/emu8950`  | [emu8950](https://github.com/digital-sound-antiques/emu8950)   | Y8950 / YM3526 / YM3812 | `Y8950` / `OPL` / `OPL2` |
 | `extern/emu2212`  | [emu2212](https://github.com/digital-sound-antiques/emu2212)   | Konami SCC / SCC-I | `SCC` / `SCCP` |
 | `extern/emu76489` | [emu76489](https://github.com/digital-sound-antiques/emu76489) | SN76489 (DCSG)     | `DCSG` |
@@ -51,6 +51,7 @@ Y8960 のハードウェアの振る舞いに合わせて書いたコアで提�
 | `SCCEX`  | Y8960 SCC (Konami SCC + 定位) | clock / 2 |
 | `TRPCM`  | Y8960 turboR PCM | 出力のレート (二重バッファの受け渡しは clock / 1364。21.47727 MHz で 15,746 Hz) |
 | `KEYCLICK` | Y8960 1 ビット音 | 出力のレート (clock は使わない) |
+| `OPLL2` | YM2420 (2413 ROM patch) | clock / 72 |
 
 `FmEngine_GetSupportedChip` はこの表の順にチップ名を返します。
 ネイティブレートは、チップのコアが内部で音を生成するレートです。

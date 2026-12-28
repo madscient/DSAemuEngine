@@ -2,7 +2,7 @@
 // FmEngineApi 準拠エミュレーションエンジン
 // 統合コア:
 //   emu2149  (YM2149/AY-3-8910 PSG)  → SSG チップ
-//   emu2413  (YM2413 OPLL)            → OPLL / OPLLP / OPLLX / VRC7 チップ
+//   emu2413  (YM2413 OPLL)            → OPLL / OPLLP / OPLLX / VRC7 / OPLL2 チップ
 //   emu8950  (Y8950/YM3526/YM3812)   → Y8950 / OPL / OPL2 チップ
 //   emu2212  (Konami SCC)             → SCC / SCCP チップ
 //   emu76489 (SN76489 DCSG)          → DCSG チップ
@@ -47,6 +47,7 @@ enum class ChipKind {
     OPLLP,  // emu2413  YM2413 (281B patch)
     OPLLX,  // emu2413  YM2413 (2413 ROM patch, eXtended = identical to OPLL here)
     VRC7,   // emu2413  VRC7
+    OPLL2,  // emu2413  YM2420 (2413 ROM patch)
     Y8950,  // emu8950  Y8950  (type=0)
     OPL,    // emu8950  YM3526 (type=1)
     OPL2,   // emu8950  YM3812 (type=2)
@@ -85,6 +86,7 @@ static NameList partNames(ChipKind kind) {
     case ChipKind::OPLLP:
     case ChipKind::OPLLX:
     case ChipKind::VRC7:
+    case ChipKind::OPLL2:
         return { kOpllParts, kPartSlots };
     default:
         // OPLLEX は部位を出さない
@@ -220,6 +222,7 @@ static const ChipDesc kChipTable[] = {
     { "SCCEX",  ChipKind::SCCEX  },  // Y8960 SCC
     { "TRPCM",  ChipKind::TRPCM  },  // Y8960 turboR PCM
     { "KEYCLICK", ChipKind::KEYCLICK },  // Y8960 1 ビット音
+    { "OPLL2",  ChipKind::OPLL2  },  // YM2420
 };
 static constexpr uint32_t kChipCount = (uint32_t)(sizeof(kChipTable) / sizeof(kChipTable[0]));
 
@@ -337,6 +340,15 @@ static std::unique_ptr<ChipEntry> createChip(
         routeOpllParts(e->opll, OPLL_setPan);
         break;
 
+    case ChipKind::OPLL2:
+        e->opll = OPLL_new(e->clock, sample_rate);
+        if (!e->opll) return nullptr;
+        OPLL_setChipType(e->opll, OPLL_YM2420);
+        OPLL_resetPatch(e->opll, OPLL_2413_TONE);
+        OPLL_reset(e->opll);
+        routeOpllParts(e->opll, OPLL_setPan);
+        break;
+
     case ChipKind::OPLLEX:
         // Y8960OPLL_new が 4 バンクの音色の読み込みとリセットまで済ませる
         e->opllex = Y8960OPLL_new(e->clock, sample_rate);
@@ -448,6 +460,7 @@ static void chipWrite(ChipEntry& c, uint8_t reg, uint8_t val, uint32_t port) {
     case ChipKind::OPLLP:
     case ChipKind::OPLLX:
     case ChipKind::VRC7:
+    case ChipKind::OPLL2:
         OPLL_writeReg(c.opll, reg, val);
         break;
     case ChipKind::Y8950:
@@ -530,6 +543,7 @@ static void chipCalcStereo(ChipEntry& c, float& out_l, float& out_r) {
     case ChipKind::OPLLP:
     case ChipKind::OPLLX:
     case ChipKind::VRC7:
+    case ChipKind::OPLL2:
         OPLL_calcStereo(c.opll, buf);
         mixOpllParts(c, buf, out_l, out_r);
         return;

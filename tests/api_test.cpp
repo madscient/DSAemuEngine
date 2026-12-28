@@ -5,7 +5,7 @@
 //
 // 新しいチップの振る舞いは、できるかぎり素のコアのチップと同じ書き込みを
 // して出力を突き合わせる形で確かめる
-// (OPL2EX と OPL2 / Y8950、OPLLEX と OPLL、SSGEX と SSG、SCCEX と SCC)。
+// (OPL2EX と OPL2 / Y8950、OPLLEX と OPLL、SSGEX と SSG、SCCEX と SCC、OPLL2 と OPLL)。
 // 突き合わせる差分そのものが効いていることも、同じ試験の中で確かめる。
 
 #include "FmEngineApi.h"
@@ -360,6 +360,7 @@ std::function<void(Engine&, uint32_t)> withAdpcm(const Regs& regs, bool load = t
 const char* const kChips[] = {
     "SSG", "OPLL", "OPLLP", "OPLLX", "VRC7", "Y8950", "OPL", "OPL2",
     "SCC", "SCCP", "DCSG", "OPL2EX", "OPLLEX", "SSGEX", "SCCEX", "TRPCM", "KEYCLICK",
+    "OPLL2",
 };
 constexpr uint32_t kChipCount = sizeof(kChips) / sizeof(kChips[0]);
 
@@ -372,7 +373,7 @@ void testChipList() {
     bool order = (n == kChipCount);
     for (uint32_t i = 0; order && i < n; ++i)
         order = std::strcmp(A.GetSupportedChip(e.h, i), kChips[i]) == 0;
-    check("chip list keeps the old order and appends OPL2EX ... SCCEX, TRPCM, KEYCLICK", order);
+    check("chip list keeps the old order and appends OPL2EX ... KEYCLICK, OPLL2", order);
 
     // SSGS は利用側で YMZ705 の名前で、レジスタ配置が SSGEX と違う。受け付けると
     // 利用側は YMZ705 の配置で書き込む
@@ -420,7 +421,7 @@ void testPartApi() {
     bool lists = true;
     for (const char* name : kChips) {
         uint32_t id = e.add(name);
-        const Names expected = isOneOf(name, { "OPLL", "OPLLP", "OPLLX", "VRC7" })
+        const Names expected = isOneOf(name, { "OPLL", "OPLLP", "OPLLX", "VRC7", "OPLL2" })
                              ? Names{ "MELODY", "RHYTHM" } : Names{};
         const Names parts = listNames(A.GetPartCount, A.GetPartName, e, id);
         if (parts != expected || listNames(A.GetPartCount, A.GetPartName, e, id) != parts) {
@@ -487,6 +488,99 @@ void testOpllParts() {
     Out leftOnlyRhythm = withGains(1, 1, 1, 0);
     check("OPLL: part gains act on L and R separately",
           leftOnlyRhythm.l == both.l && leftOnlyRhythm.r == melody.r);
+}
+
+// YM2413 の書き込みの列を、同じ音になる YM2420 の書き込みの列に直す。
+//   YM2413: 1xh = F-Number b7-0                 2xh = SUS(b5) KEY(b4) BLOCK(b3-1) F-Number b8(b0)
+//   YM2420: 1xh = BLOCK(b7-5) F-Number b8-4     2xh = SUS(b5) KEY(b4) F-Number b3-0
+// ビットが 2 つのレジスタの間で移るので、どちらの書き込みも 2 つの書き込みにする
+Regs toOpll2(const Regs& opll) {
+    uint8_t lo[9] = {}, hi[9] = {};
+    Regs r;
+    for (const Reg& w : opll) {
+        const int ch = w.reg & 0x0F, bank = w.reg & 0xF0;
+        if ((bank != 0x10 && bank != 0x20) || ch > 8) { r.push_back(w); continue; }
+        (bank == 0x10 ? lo : hi)[ch] = w.val;
+        const int fnum = ((hi[ch] & 1) << 8) | lo[ch], block = (hi[ch] >> 1) & 7;
+        r.push_back({ (uint8_t)(0x10 + ch), (uint8_t)((block << 5) | (fnum >> 4)) });
+        r.push_back({ (uint8_t)(0x20 + ch), (uint8_t)((hi[ch] & 0x30) | (fnum & 0x0F)) });
+    }
+    return r;
+}
+
+// YM2420 は F-Number と BLOCK のレジスタの配置だけが YM2413 と違う
+void testOpll2() {
+    // F-Number 122h、BLOCK 4 (A4)。toOpll2 を通さず、レジスタの表から手で置いた値
+    const Regs voice = { { 0x30, 0x30 } };
+    const Regs a4Opll  = { { 0x10, 0x22 }, { 0x20, 0x19 } };
+    const Regs a4Opll2 = { { 0x10, 0x92 }, { 0x20, 0x12 } };
+    Out a4 = play("OPLL", concat({ voice, a4Opll }));
+    check("OPLL2: 10h = 92h, 20h = 12h is the OPLL's 22h, 19h (F-Number 122h, BLOCK 4)",
+          audible(a4) && same(play("OPLL2", concat({ voice, a4Opll2 })), a4));
+    check("OPLL2: the YM2413 layout gives another pitch",
+          maxDiff(play("OPLL2", concat({ voice, a4Opll })).l, a4.l) > kSilent);
+
+    bool notes = true;
+    for (int block = 0; block < 8; ++block) {
+        for (int fnum : { 0x0AA, 0x155, 0x10F, 0x1F0 }) {
+            const int ch = (block + fnum) % 9;
+            const Regs regs = {
+                { (uint8_t)(0x30 + ch), 0x30 },
+                { (uint8_t)(0x10 + ch), (uint8_t)(fnum & 0xFF) },
+                { (uint8_t)(0x20 + ch), (uint8_t)(0x10 | (block << 1) | (fnum >> 8)) },
+            };
+            Out o = play("OPLL", regs);
+            notes = notes && audible(o) && same(play("OPLL2", toOpll2(regs)), o);
+        }
+    }
+    check("OPLL2: every BLOCK, with each F-Number bit on and off, matches the OPLL", notes);
+
+    bool voices = true;
+    for (int v = 1; v < 16; ++v) {
+        Out o = play("OPLL", opllNote(0, v));
+        voices = voices && audible(o) && same(play("OPLL2", toOpll2(opllNote(0, v))), o);
+    }
+    check("OPLL2: the 15 preset voices are the OPLL's", voices);
+    const Regs user = concat({ opllUserVoice(), opllNote(0, 0) });
+    Out userOpll = play("OPLL", user);
+    check("OPLL2: the user voice sounds as on the OPLL",
+          audible(userOpll) && same(play("OPLL2", toOpll2(user)), userOpll));
+
+    // 鳴っている音に、片方のレジスタだけを書く
+    auto then = [&](const char* chip, const Regs& note, const Regs& change) {
+        return play(chip, [&](Engine& e, uint32_t id) {
+            e.write(id, concat({ voice, note }));
+            e.render(480);
+            e.write(id, change);
+        });
+    };
+    check("OPLL2: 10h alone moves BLOCK and F-Number b8-4 of a sounding note",
+          same(then("OPLL2", a4Opll2, { { 0x10, 0xB5 } }),                      // 152h、BLOCK 5
+               then("OPLL", a4Opll, { { 0x10, 0x52 }, { 0x20, 0x1B } })));
+    check("OPLL2: 20h alone moves F-Number b3-0 and leaves BLOCK",
+          same(then("OPLL2", a4Opll2, { { 0x20, 0x1F } }),                      // 12Fh、BLOCK 4
+               then("OPLL", a4Opll, { { 0x10, 0x2F }, { 0x20, 0x19 } })));
+    Out released  = then("OPLL", a4Opll, { { 0x20, 0x09 } });
+    Out sustained = then("OPLL", a4Opll, { { 0x20, 0x29 } });
+    check("OPLL2: SUS and KEY are b5 and b4 of 20h, as on the OPLL",
+          maxDiff(sustained.l, released.l) > kSilent &&
+          same(then("OPLL2", a4Opll2, { { 0x20, 0x02 } }), released) &&
+          same(then("OPLL2", a4Opll2, { { 0x20, 0x22 } }), sustained));
+
+    // 部位ごとに L と R で違うゲインを掛け、メロディとリズムの取り違えが見えるようにする
+    const Regs mix = concat({ opllNote(0, 1), opllRhythm() });
+    auto parted = [](const char* chip, const Regs& regs) {
+        return play(chip, [&](Engine& e, uint32_t id) {
+            A.SetPartGain(e.h, id, "MELODY", 1.0f, 0.25f);
+            A.SetPartGain(e.h, id, "RHYTHM", 0.5f, 1.0f);
+            e.write(id, regs);
+        });
+    };
+    Out mixed = play("OPLL", mix), partedOpll = parted("OPLL", mix);
+    check("OPLL2: melody and rhythm together sound as on the OPLL",
+          audible(mixed) && same(play("OPLL2", toOpll2(mix)), mixed));
+    check("OPLL2: the part gains act as on the OPLL",
+          !same(partedOpll, mixed) && same(parted("OPLL2", toOpll2(mix)), partedOpll));
 }
 
 void testOpllex() {
@@ -1545,6 +1639,7 @@ int main(int argc, char** argv) {
     testChipList();
     testPartApi();
     testOpllParts();
+    testOpll2();
     testOpllex();
     testOpllexPan();
     testOpllexSustainLevel();

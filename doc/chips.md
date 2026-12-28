@@ -10,7 +10,7 @@ FmEngineApi の任意エクスポート `FmEngine_GetPartCount` / `FmEngine_GetP
 
 | チップ | 部位の名前 |
 |---|---|
-| `OPLL` / `OPLLP` / `OPLLX` / `VRC7` | `MELODY` (メロディ)、`RHYTHM` (リズム) |
+| `OPLL` / `OPLLP` / `OPLLX` / `VRC7` / `OPLL2` | `MELODY` (メロディ)、`RHYTHM` (リズム) |
 | 上記以外 (`OPLLEX` を含む) | なし (`FmEngine_GetPartCount` は 0) |
 
 部位のゲインの既定値は 1.0 です。実際に掛かるゲインは `FmEngine_SetGain` のゲインと
@@ -107,6 +107,22 @@ ADPCM データは `FmEngine_SetMemory` で書き込みます。メモリの名�
 互換 (`SCC`) と拡張 (`SCCP`) の選択はチップ名で行います。マッパーレジスタ
 (0xBFFE) とデバイス有効化 (0x9000 / 0xB000) はチップ生成時に設定されるため、
 アプリケーション側で書き込む必要はありません。
+
+### OPLL2 (YM2420)
+
+F-Number と BLOCK のレジスタの配置だけが `OPLL` (YM2413) と違います。`reg` はレジスタ番号、
+`port` は使いません。
+
+| レジスタ | `OPLL` | `OPLL2` |
+|---|---|---|
+| `0x10–0x18` | bit7-0 = F-Number の bit7-0 | bit7-5 = BLOCK、bit4-0 = F-Number の bit8-4 |
+| `0x20–0x28` | bit5 = SUS、bit4 = KEY、bit3-1 = BLOCK、bit0 = F-Number の bit8 | bit5 = SUS、bit4 = KEY、bit3-0 = F-Number の bit3-0 |
+| 上記以外 | | `OPLL` と同じ |
+
+- `OPLL` 用のレジスタの値をそのまま書くと、音の高さが変わります。リズムの音の高さを決める
+  `0x16–0x18` と `0x26–0x28` も同じです
+- 鳴っている音の `0x10–0x18` だけを書くと、F-Number の上位と一緒に BLOCK も変わります
+- プリセット音色とリズム音色は `OPLL` と同じものを使います
 
 ### OPL2EX (Y8960 拡張 OPL2 部)
 
