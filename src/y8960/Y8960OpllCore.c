@@ -234,25 +234,6 @@ static int8_t pm_table[8][8] = {
     {0, 3, 7, 3, 0, -3, -7, -3}, // fnum = 111xxxxxx
 };
 
-/* amplitude lfo table */
-/* The following envelop pattern is verified on real YM2413. */
-/* each element repeates 64 cycles */
-static uint8_t am_table[210] = {0,  0,  0,  0,  0,  0,  0,  0,  1,  1,  1,  1,  1,  1,  1,  1,  //
-                                2,  2,  2,  2,  2,  2,  2,  2,  3,  3,  3,  3,  3,  3,  3,  3,  //
-                                4,  4,  4,  4,  4,  4,  4,  4,  5,  5,  5,  5,  5,  5,  5,  5,  //
-                                6,  6,  6,  6,  6,  6,  6,  6,  7,  7,  7,  7,  7,  7,  7,  7,  //
-                                8,  8,  8,  8,  8,  8,  8,  8,  9,  9,  9,  9,  9,  9,  9,  9,  //
-                                10, 10, 10, 10, 10, 10, 10, 10, 11, 11, 11, 11, 11, 11, 11, 11, //
-                                12, 12, 12, 12, 12, 12, 12, 12,                                 //
-                                13, 13, 13,                                                     //
-                                12, 12, 12, 12, 12, 12, 12, 12,                                 //
-                                11, 11, 11, 11, 11, 11, 11, 11, 10, 10, 10, 10, 10, 10, 10, 10, //
-                                9,  9,  9,  9,  9,  9,  9,  9,  8,  8,  8,  8,  8,  8,  8,  8,  //
-                                7,  7,  7,  7,  7,  7,  7,  7,  6,  6,  6,  6,  6,  6,  6,  6,  //
-                                5,  5,  5,  5,  5,  5,  5,  5,  4,  4,  4,  4,  4,  4,  4,  4,  //
-                                3,  3,  3,  3,  3,  3,  3,  3,  2,  2,  2,  2,  2,  2,  2,  2,  //
-                                1,  1,  1,  1,  1,  1,  1,  1,  0,  0,  0,  0,  0,  0,  0};
-
 /* envelope decay increment step table */
 /* based on andete's research */
 static uint8_t eg_step_tables[4][8] = {
@@ -794,18 +775,42 @@ static INLINE void update_rhythm_mode(Y8960OPLL *opll) {
 }
 
 static void update_ampm(Y8960OPLL *opll) {
+  const uint8_t fast = opll->test_flag & 8;
+  const uint32_t low = (opll->pm_phase + 1) & 1023;
+  const uint8_t am_step = (low & 63) == 0;
+
   if (opll->test_flag & 2) {
     opll->pm_phase = 0;
-    opll->am_phase = 0;
-  } else {
-    opll->pm_phase += (opll->test_flag & 8) ? 1024 : 1;
-    opll->am_phase += (opll->test_flag & 8) ? 64 : 1;
+    opll->am_count = 0;
+    opll->am_down = 0;
+    opll->lfo_am = 0;
+    return;
   }
-  opll->lfo_am = am_table[(opll->am_phase >> 6) % sizeof(am_table)];
+
+  // Test bit 3 advances both LFOs every sample, but the prescaler (the low 10 bits) keeps its pace.
+  opll->pm_phase = (fast || low == 0) ? (((opll->pm_phase >> 10) + 1) << 10) | low : opll->pm_phase + 1;
+
+  // The direction is looked at only on the regular AM step. With test bit 3 the count runs past both ends in
+  // between, so it wraps at 7 bits and the triangle turns into a sawtooth. The upper end is not a compare with 105
+  // but four of its bits, which is what decides how often the sawtooth changes its direction.
+  // Not modelled: the RTL adds bit by bit, so a write that changes test bit 3 while the count goes down also makes it
+  // jump, by an amount that depends on where in the sample the write lands.
+  if (am_step && (opll->am_down ? opll->am_count == 0 : (opll->am_count & 0x69) == 0x69)) {
+    opll->am_down ^= 1;
+  }
+  if (am_step || fast) {
+    opll->am_count = (opll->am_count + (opll->am_down ? 127 : 1)) & 127;
+  }
+  opll->lfo_am = opll->am_count >> 3;
 }
 
 static void update_noise(Y8960OPLL *opll, int cycle) {
   int i;
+  if (opll->test_flag & 2) {
+    // The state whose next 23 outputs are all 1: test bit 1 feeds 1s to the register.
+    opll->noise = 0x1ff;
+    return;
+  }
   for (i = 0; i < cycle; i++) {
     if (opll->noise & 1) {
       opll->noise ^= 0x800200;
@@ -833,7 +838,9 @@ static INLINE void calc_phase(Y8960OPLL_SLOT *slot, int32_t pm_phase, uint8_t re
   if (reset) {
     slot->pg_phase = 0;
   }
-  slot->pg_phase += (((slot->fnum & 0x1ff) * 2 + pm) * ml_table[slot->patch->ML]) << slot->blk >> 2;
+  // The bit block 0 has no room for is lost before the multiplier, as in the Y8960 RTL (IKAOPLL) and the real YM2413.
+  // Losing it after the multiplier would raise the odd steps of the vibrato.
+  slot->pg_phase += (((((slot->fnum & 0x1ff) * 2 + pm) << slot->blk) >> 1) * ml_table[slot->patch->ML]) >> 1;
   slot->pg_phase &= (DP_WIDTH - 1);
   slot->pg_out = slot->pg_phase >> DP_BASE_BITS;
 }
@@ -890,14 +897,46 @@ static INLINE void start_envelope(Y8960OPLL_SLOT *slot) {
   request_update(slot, UPDATE_EG);
 }
 
-static INLINE void calc_envelope(Y8960OPLL_SLOT *slot, Y8960OPLL_SLOT *buddy, uint16_t eg_counter, uint8_t test) {
+/* The EG step with test register bit 3 set. The counter above its 2 bit prescaler is then nothing but copies of d2, the
+** D2 of the last byte written to the chip, so no rate below 44 finds the carry it waits for.
+** Rates 44 to 47 find it in the half of the prescaler that d2 selects. An attack moves in either half, but a decay
+** steps only on one sample of the d2 = 1 half.
+** From rate 48 the counter only picks between the two speeds of the rate: always the faster with d2 = 0, never with
+** d2 = 1. */
+static INLINE uint8_t lookup_test_step(Y8960OPLL_SLOT *slot, uint32_t counter, uint8_t d2, uint8_t attack) {
+  Y8960OPLL_SLOT s = *slot;
+
+  if (s.eg_rate_h < 11)
+    return 0;
+
+  if (s.eg_rate_h == 11) {
+    if (((counter >> 1) & 1) != d2)
+      return 0;
+    return attack ? 4 : ((counter & 3) == 2);
+  }
+
+  if (!d2 && s.eg_rate_l) {
+    // The faster speed of a rate is the slower one of the next, except that an attack at the next of 14 is instant.
+    if (attack && s.eg_rate_h == 14)
+      return 1;
+    s.eg_rate_h = min(15, s.eg_rate_h + 1);
+    s.eg_shift = 0;
+  }
+  s.eg_rate_l = 0;
+  if (attack)
+    return lookup_attack_step(&s, counter);
+  return (counter & ((1 << s.eg_shift) - 1)) == 0 ? lookup_decay_step(&s, counter) : 0;
+}
+
+static INLINE void calc_envelope(Y8960OPLL_SLOT *slot, Y8960OPLL_SLOT *buddy, uint16_t eg_counter, uint8_t test,
+                                 uint8_t d2) {
 
   uint32_t mask = (1 << slot->eg_shift) - 1;
   uint8_t s;
 
   if (slot->eg_state == ATTACK) {
-    if (0 < slot->eg_out && 0 < slot->eg_rate_h && (eg_counter & mask & ~3) == 0) {
-      s = lookup_attack_step(slot, eg_counter);
+    if (0 < slot->eg_out && 0 < slot->eg_rate_h && (test || (eg_counter & mask & ~3) == 0)) {
+      s = test ? lookup_test_step(slot, eg_counter, d2, 1) : lookup_attack_step(slot, eg_counter);
       if (0 < s) {
         slot->eg_out = max(0, ((int)slot->eg_out - (slot->eg_out >> s) - 1));
       }
@@ -906,9 +945,10 @@ static INLINE void calc_envelope(Y8960OPLL_SLOT *slot, Y8960OPLL_SLOT *buddy, ui
     // No decay step while the level sits at SL, as in the Y8960 RTL (IKAOPLL) and emu2413 v1.7.1.
     // The step comes before the DECAY to SUSTAIN check below, so without this the one cycle after
     // entering DECAY would still step by DR, and SL = 0 with a fast DR would hold 1-2 steps below the peak.
-    if (slot->eg_rate_h > 0 && (eg_counter & mask) == 0 &&
+    if (slot->eg_rate_h > 0 && (test || (eg_counter & mask) == 0) &&
         !(slot->eg_state == DECAY && (slot->eg_out >> 3) == slot->patch->SL)) {
-      slot->eg_out = min(EG_MUTE, slot->eg_out + lookup_decay_step(slot, eg_counter));
+      s = test ? lookup_test_step(slot, eg_counter, d2, 0) : lookup_decay_step(slot, eg_counter);
+      slot->eg_out = min(EG_MUTE, slot->eg_out + s);
     }
   }
 
@@ -950,15 +990,16 @@ static INLINE void calc_envelope(Y8960OPLL_SLOT *slot, Y8960OPLL_SLOT *buddy, ui
   default:
     break;
   }
-
-  if (test) {
-    slot->eg_out = 0;
-  }
 }
 
 static void update_slots(Y8960OPLL *opll) {
+  const uint8_t d2 = (opll->bus_data >> 2) & 1;
   int i;
   opll->eg_counter++;
+  if (opll->test_flag & 8) {
+    // What the counter goes on from when the bit is cleared.
+    opll->eg_counter = (opll->eg_counter & 3) | (d2 ? ~3u : 0);
+  }
 
   for (i = 0; i < 18; i++) {
     Y8960OPLL_SLOT *slot = &opll->slot[i];
@@ -972,7 +1013,7 @@ static void update_slots(Y8960OPLL *opll) {
     if (slot->update_requests) {
       commit_slot_update(slot);
     }
-    calc_envelope(slot, buddy, opll->eg_counter, opll->test_flag & 1);
+    calc_envelope(slot, buddy, opll->eg_counter, opll->test_flag & 8, d2);
     calc_phase(slot, opll->pm_phase, opll->test_flag & 4);
   }
 }
@@ -985,12 +1026,13 @@ static INLINE int16_t lookup_exp_table(uint16_t i) {
   return ((i & 0x8000) ? ~res : res) << 1;
 }
 
-static INLINE int16_t to_linear(uint16_t h, Y8960OPLL_SLOT *slot, int16_t am) {
+static INLINE int16_t to_linear(Y8960OPLL *opll, uint16_t h, Y8960OPLL_SLOT *slot, int16_t am) {
   uint16_t att;
   if (slot->eg_out > EG_MAX)
     return 0;
 
-  att = min(EG_MUTE, (slot->eg_out + slot->tll + am)) << 4;
+  // Test bit 0 clears the sum, not the envelope: the envelope goes on underneath, and a silent slot stays silent.
+  att = (opll->test_flag & 1) ? 0 : min(EG_MUTE, (slot->eg_out + slot->tll + am)) << 4;
   return lookup_exp_table(h + att);
 }
 
@@ -1000,7 +1042,7 @@ static INLINE int16_t calc_slot_car(Y8960OPLL *opll, int ch, int16_t fm) {
   uint8_t am = slot->patch->AM ? opll->lfo_am : 0;
 
   slot->output[1] = slot->output[0];
-  slot->output[0] = to_linear(slot->wave_table[(slot->pg_out + 2 * (fm >> 1)) & (PG_WIDTH - 1)], slot, am);
+  slot->output[0] = to_linear(opll, slot->wave_table[(slot->pg_out + 2 * (fm >> 1)) & (PG_WIDTH - 1)], slot, am);
 
   return slot->output[0];
 }
@@ -1012,7 +1054,7 @@ static INLINE int16_t calc_slot_mod(Y8960OPLL *opll, int ch) {
   uint8_t am = slot->patch->AM ? opll->lfo_am : 0;
 
   slot->output[1] = slot->output[0];
-  slot->output[0] = to_linear(slot->wave_table[(slot->pg_out + fm) & (PG_WIDTH - 1)], slot, am);
+  slot->output[0] = to_linear(opll, slot->wave_table[(slot->pg_out + fm) & (PG_WIDTH - 1)], slot, am);
 
   return slot->output[0];
 }
@@ -1020,7 +1062,7 @@ static INLINE int16_t calc_slot_mod(Y8960OPLL *opll, int ch) {
 static INLINE int16_t calc_slot_tom(Y8960OPLL *opll) {
   Y8960OPLL_SLOT *slot = MOD(opll, 8);
 
-  return to_linear(slot->wave_table[slot->pg_out], slot, 0);
+  return to_linear(opll, slot->wave_table[slot->pg_out], slot, 0);
 }
 
 /* Specify phase offset directly based on 10-bit (1024-length) sine table */
@@ -1036,7 +1078,7 @@ static INLINE int16_t calc_slot_snare(Y8960OPLL *opll) {
   else
     phase = (opll->noise & 1) ? _PD(0x0) : _PD(0x100);
 
-  return to_linear(slot->wave_table[phase], slot, 0);
+  return to_linear(opll, slot->wave_table[phase], slot, 0);
 }
 
 static INLINE int16_t calc_slot_cym(Y8960OPLL *opll) {
@@ -1044,7 +1086,7 @@ static INLINE int16_t calc_slot_cym(Y8960OPLL *opll) {
 
   uint32_t phase = opll->short_noise ? _PD(0x300) : _PD(0x100);
 
-  return to_linear(slot->wave_table[phase], slot, 0);
+  return to_linear(opll, slot->wave_table[phase], slot, 0);
 }
 
 static INLINE int16_t calc_slot_hat(Y8960OPLL *opll) {
@@ -1057,7 +1099,7 @@ static INLINE int16_t calc_slot_hat(Y8960OPLL *opll) {
   else
     phase = (opll->noise & 1) ? _PD(0x34) : _PD(0xd0);
 
-  return to_linear(slot->wave_table[phase], slot, 0);
+  return to_linear(opll, slot->wave_table[phase], slot, 0);
 }
 
 #define _MO(x) (-(x) >> 1)
@@ -1236,7 +1278,8 @@ void Y8960OPLL_reset(Y8960OPLL *opll) {
   opll->adr = 0;
 
   opll->pm_phase = 0;
-  opll->am_phase = 0;
+  opll->am_count = 0;
+  opll->am_down = 0;
 
   opll->noise = 0x1;
   opll->mask = 0;
@@ -1296,6 +1339,8 @@ void Y8960OPLL_setChipType(Y8960OPLL *opll, uint8_t type) { opll->chip_type = ty
 
 void Y8960OPLL_writeReg(Y8960OPLL *opll, uint32_t reg, uint8_t data) {
   int ch, i;
+
+  opll->bus_data = data;
 
   if (reg >= Y8960OPLL_REG_COUNT)
     return;
@@ -1496,7 +1541,7 @@ void Y8960OPLL_writeIO(Y8960OPLL *opll, uint32_t adr, uint8_t val) {
   if (adr & 1)
     Y8960OPLL_writeReg(opll, opll->adr, val);
   else
-    opll->adr = val;
+    opll->adr = opll->bus_data = val;
 }
 
 void Y8960OPLL_setPan(Y8960OPLL *opll, uint32_t ch, uint8_t pan) { opll->pan[ch & 15] = pan; }

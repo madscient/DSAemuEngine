@@ -20,6 +20,10 @@
 
    As in the Y8960 RTL and emu2413 v1.7.1, no decay step is added while the
    envelope sits at SL, so SL = 0 holds the peak whatever DR is.
+
+   Follows the Y8960 RTL (IKAOPLL) where emu2413 v1.7.1 differs: the vibrato
+   in block 0, and bits 0, 1 and 3 of the test register (0Fh). A real YM2413
+   does the same as the RTL.
 */
 #ifndef _Y8960_OPLL_CORE_H_
 #define _Y8960_OPLL_CORE_H_
@@ -142,13 +146,15 @@ typedef struct __Y8960OPLL {
 
   uint8_t reg[Y8960OPLL_REG_COUNT];
   uint8_t test_flag;
+  uint8_t bus_data; /* the last byte written, which test register bit 3 feeds to the EG */
   uint32_t slot_key_status;
   uint8_t rhythm_mode;
 
   uint32_t eg_counter;
 
-  uint32_t pm_phase;
-  int32_t am_phase;
+  uint32_t pm_phase; /* 3 bit step above a 10 bit prescaler, whose low 6 bits the AM shares */
+  uint8_t am_count;  /* 7 bits, the AM value is count >> 3 */
+  uint8_t am_down;
 
   uint8_t lfo_am;
 

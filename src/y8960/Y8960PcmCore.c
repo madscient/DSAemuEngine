@@ -8,13 +8,13 @@
 
 /* A5h. FILT (b2) and SMPL (b4) only steer the sample-and-hold, which no
    output depends on. */
-#define PCM_ADDA     0x01 /* 1: the output follows A4h at once, 0: double buffered */
+#define PCM_BUFF     0x01 /* 0: the output follows A4h at once, 1: double buffered */
 #define PCM_MUTE_OFF 0x02
 #define PCM_SEL      0x08
 
-/* Clocks between hand-overs of the double buffer, counted from reset. The RTL
-   counts them with an LFSR, whose period is 1364. */
-#define PCM_PERIOD 1364
+/* Clocks between hand-overs of the double buffer, counted from reset: one line
+   of the V9958. */
+#define PCM_PERIOD 1368
 
 /* The RTL mixer adds the byte x64 at a fixed gain of 128, the scale of one SCC
    channel. The other Y8960 cores come out at a quarter of what their blocks
@@ -26,13 +26,12 @@ level (const Y8960PCM *pcm)
 {
   if (!(pcm->ctrl & PCM_MUTE_OFF))
     return 0;
-  /* SEL routes the recording input to the output. The cartridge ties that
-     input to silence, but the RTL turns it into 127 - 0, a DC near the top of
-     the range; this follows the intent, silence. */
+  /* SEL routes the recording input to the output, and the cartridge ties that
+     input to silence. */
   if (pcm->ctrl & PCM_SEL)
     return 0;
   /* The RTL outputs 127 - byte, so a larger byte is a lower level. */
-  return 127 - (int32_t)((pcm->ctrl & PCM_ADDA) ? pcm->da0 : pcm->da1);
+  return 127 - (int32_t)((pcm->ctrl & PCM_BUFF) ? pcm->da1 : pcm->da0);
 }
 
 /* a / b rounded to the nearest, halves up. b > 0. */

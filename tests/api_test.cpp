@@ -207,6 +207,12 @@ bool allZero(const std::vector<float>& v) {
     return true;
 }
 
+bool allEqual(const Out& o, double v) {
+    for (size_t i = 0; i < o.l.size(); ++i)
+        if (o.l[i] != (float)v || o.r[i] != (float)v) return false;
+    return !o.l.empty();
+}
+
 // 後半だけを見るのは、レート変換器に残っている止まる前のサンプルが抜けるのを待つため
 bool zeroInSecondHalf(const Out& o) {
     auto half = [](const std::vector<float>& v) {
@@ -738,6 +744,212 @@ void testOpllexSustainLevel() {
               audible(m0) && same(modulator(15), m0));
         check(name + ": with SL = 3, DR still decays the carrier",
               maxDiff(carrier(15, 3).l, carrier(0, 3).l) > kSilent);
+    }
+}
+
+// 1 出力サンプルをチップの 1 サンプルにするクロック。レート変換を通らないので、
+// サンプルごとの値を期待値と比べられる
+constexpr uint32_t kOpllDirect = 72 * kRate;
+
+struct OpllexDirect : Engine {
+    uint32_t id;
+    OpllexDirect() : id(add("OPLLEX", kOpllDirect)) {}
+    void put(const Regs& regs) { write(id, regs); }
+};
+
+void append(Out& to, const Out& o) {
+    to.l.insert(to.l.end(), o.l.begin(), o.l.end());
+    to.r.insert(to.r.end(), o.r.begin(), o.r.end());
+}
+
+// キャリアだけが鳴る音色。モジュレータは TL = 63 でもわずかに残るので、AR = 0 で立ち上がらせない。
+// flags はキャリアの 01h (AM、VIB、EGT、KSR、ML)
+Regs opllCarrier(uint8_t flags, uint8_t ardr = 0xF0, uint8_t slrr = 0x0F) {
+    const uint8_t v[8] = { 0x21, flags, 0x3F, 0x00, 0x00, ardr, 0x0F, slrr };
+    return opllVoice(v);
+}
+
+Regs opllFreq(int fnum, int block, bool key) {
+    return { { 0x10, (uint8_t)(fnum & 0xFF) },
+             { 0x20, (uint8_t)((key ? 0x10 : 0) | (block << 1) | (fnum >> 8)) } };
+}
+
+// Y8960 の RTL (IKAOPLL) は、F ナンバーの 2 倍に揺れを足した値をブロックでずらし、最下位の
+// 桁を落としてから倍率を掛ける。ブロック 0 では揺れの奇数の段がこの桁に入るので、鳴る音は
+// 「(2F + 揺れ) / 2 の切り捨て」を F ナンバーに書いた音と同じになる
+struct VibratoSteps { int fnum[8]; };
+const VibratoSteps kVibrato460 = { { 460, 461, 463, 461, 460, 458, 456, 458 } };
+const VibratoSteps kVibrato64  = { { 64, 64, 64, 64, 64, 64, 63, 64 } };
+
+void testOpllexVibrato() {
+    // 揺れの段は 1024 サンプルごとに進む。最初の段はリセットからなので 1 つ短い
+    auto stepped = [](const VibratoSteps& v) {
+        OpllexDirect e;
+        e.put(concat({ opllCarrier(0x2F), { { 0x30, 0x00 } }, opllFreq(v.fnum[0], 0, true) }));
+        Out o;
+        for (int s = 0; s < 8; ++s) {
+            e.put(opllFreq(v.fnum[s], 0, true));
+            append(o, e.render(s == 0 ? 1023 : 1024));
+        }
+        return o;
+    };
+    auto steady = [](uint8_t flags, int fnum) {
+        OpllexDirect e;
+        e.put(concat({ opllCarrier(flags), { { 0x30, 0x00 } }, opllFreq(fnum, 0, true) }));
+        return e.render(8 * 1024 - 1);
+    };
+    for (const VibratoSteps* v : { &kVibrato460, &kVibrato64 }) {
+        Out vib = steady(0x6F, v->fnum[0]);
+        check("OPLLEX: vibrato in block 0 loses the odd bit before the multiplier (F = " +
+                  std::to_string(v->fnum[0]) + ")",
+              audible(vib) && same(vib, stepped(*v)) && !same(vib, steady(0x2F, v->fnum[0])));
+    }
+}
+
+// テストレジスタ (0Fh) の bit0・1・3。どれも Y8960 の RTL (IKAOPLL) を走らせて得た振る舞い
+void testOpllexTestRegister() {
+    // --- bit0: 減衰の和 (EG、TL、AM) を 0 にする。EG は裏で進み続ける
+    {
+        auto loud = [](uint8_t test) {
+            OpllexDirect e;
+            const uint8_t v[8] = { 0x21, 0xA1, 0x3F, 0x00, 0xF0, 0xF0, 0x0F, 0x0F };
+            e.put(concat({ { { 0x0F, test } }, opllVoice(v), { { 0x30, 0x0F } }, opllFreq(256, 4, true) }));
+            return e.render();
+        };
+        OpllexDirect full;
+        const uint8_t v[8] = { 0x21, 0x21, 0x00, 0x00, 0xF0, 0xF0, 0x0F, 0x0F };  // 両方の TL = 0
+        full.put(concat({ opllVoice(v), { { 0x30, 0x00 } }, opllFreq(256, 4, true) }));
+        Out reference = full.render();
+        check("OPLLEX: 0Fh bit 0 takes TL, the volume and AM out of a sounding channel",
+              audible(reference) && same(loud(0x01), reference) && !same(loud(0x00), reference));
+    }
+    {
+        OpllexDirect e;
+        e.put(concat({ { { 0x0F, 0x01 } }, opllCarrier(0x21), { { 0x30, 0x00 } }, opllFreq(256, 4, false) }));
+        check("OPLLEX: 0Fh bit 0 leaves a channel silent until it is keyed", allEqual(e.render(), 0.0));
+    }
+    {
+        auto after = [](uint8_t test) {
+            OpllexDirect e;
+            // DR = 4、SL = 15 で、止めずに減衰させておく
+            e.put(concat({ opllCarrier(0x21, 0xF4, 0xFF), { { 0x30, 0x00 }, { 0x0F, test } }, opllFreq(256, 4, true) }));
+            Out first = e.render(2000);
+            e.put({ { 0x0F, 0x00 } });
+            Out rest = e.render(2000);
+            return std::make_pair(first, rest);
+        };
+        auto with = after(0x01), without = after(0x00);
+        check("OPLLEX: the envelope goes on under 0Fh bit 0",
+              audible(with.second) && !same(with.first, without.first) && same(with.second, without.second));
+    }
+
+    // --- bit1: LFO を初めに戻したまま止め、ノイズの出力を 1 にする
+    {
+        auto note = [](uint8_t test, uint8_t flags) {
+            OpllexDirect e;
+            e.put(concat({ { { 0x0F, test } }, opllCarrier(flags), { { 0x30, 0x00 } }, opllFreq(460, 3, true) }));
+            return e.render(8192);
+        };
+        Out still = note(0x00, 0x21);
+        check("OPLLEX: 0Fh bit 1 holds AM and vibrato at 0",
+              audible(still) && same(note(0x02, 0xE1), still) && !same(note(0x00, 0xE1), still));
+    }
+    {
+        // SD は、自分の位相の 1 桁とノイズから作る。ノイズが動かなければ、位相の周期 (F = 256、
+        // ブロック 4 で 128 サンプル) を繰り返す。bit0 も立てて、減衰で形が変わらないようにする
+        auto repeats = [](uint8_t test) {
+            OpllexDirect e;
+            e.put(concat({ { { 0x0F, test }, { 0x17, 0x00 }, { 0x27, 0x09 }, { 0x37, 0x00 } },
+                           { { 0x0E, 0x20 }, { 0x0E, 0x28 } } }));
+            Out o = e.render(1024);
+            bool all = audible(o);
+            for (size_t i = 256; i + 128 < o.l.size(); ++i) all = all && o.l[i] == o.l[i + 128];
+            return all;
+        };
+        check("OPLLEX: 0Fh bit 1 stops the noise", repeats(0x03) && !repeats(0x01));
+    }
+
+    // --- bit3: LFO を毎サンプル進め、EG の分周の上の桁を、最後に書いた値の D2 で埋める
+    {
+        // 山の位相で F ナンバーを 0 にすると、出力は減衰だけで決まる一定の値になる。
+        // AM の値 (0.375 dB 単位) は、AM の無い音との比から読む
+        auto amValues = [](uint32_t before) {
+            auto run = [&](uint8_t flags) {
+                OpllexDirect e;
+                e.put(concat({ opllCarrier(flags), { { 0x30, 0x00 } }, opllFreq(256, 4, true) }));
+                e.render(33);
+                e.put(concat({ opllFreq(0, 4, true), { { 0x0F, 0x02 }, { 0x0F, 0x00 } } }));
+                e.render(before);
+                e.put({ { 0x0F, 0x08 } });
+                return e.render(256);
+            };
+            Out with = run(0xA1), without = run(0x21);
+            std::vector<int> am;
+            for (size_t i = 0; i < with.l.size(); ++i)
+                am.push_back((int)std::lround(20.0 * std::log10((double)without.l[i] / with.l[i]) / 0.375));
+            return am;
+        };
+        std::vector<int> up, down;
+        for (int i = 0; i < 256; ++i) {
+            up.push_back(((1 + i) & 127) >> 3);
+            down.push_back(((54 - i) & 127) >> 3);
+        }
+        // LFO を戻してから bit3 を立てるまでのサンプル数。3 は上がり始め、9920 は 55 まで下がった所
+        check("OPLLEX: 0Fh bit 3 turns AM into a 128 sample sawtooth, rising while AM rises",
+              amValues(3) == up);
+        check("OPLLEX: 0Fh bit 3 turns AM into a 128 sample sawtooth, falling while AM falls",
+              amValues(9920) == down);
+    }
+    {
+        OpllexDirect vib, ref;
+        vib.put(concat({ opllCarrier(0x6F), { { 0x30, 0x00 }, { 0x0F, 0x08 } }, opllFreq(460, 0, true) }));
+        ref.put(concat({ opllCarrier(0x2F), { { 0x30, 0x00 }, { 0x0F, 0x08 } }, opllFreq(460, 0, true) }));
+        Out want;
+        for (int i = 0; i < 1000; ++i) {
+            ref.put(opllFreq(kVibrato460.fnum[(i + 1) & 7], 0, true));
+            append(want, ref.render(1));
+        }
+        check("OPLLEX: 0Fh bit 3 steps the vibrato every sample", same(vib.render(1000), want));
+    }
+    {
+        // 速さ (0-63) は AR か DR の 4 倍にキースケールの分を足したもの。F ナンバーとブロックを
+        // (128, 0) と (64, 1) にすると、音の高さは同じで、足される分だけが 0 と 2 に変わる。
+        // 最後の書き込みは何も起きないレジスタ (08h) で、D2 だけを決める
+        auto run = [](bool attack, int rate, uint8_t test, uint8_t last) {
+            OpllexDirect e;
+            const bool two = (rate & 3) == 2;
+            const uint8_t r = (uint8_t)(rate >> 2);
+            e.put(concat({ opllCarrier(0x3F, attack ? (uint8_t)(r << 4) : (uint8_t)(0xF0 | r), 0xFF),
+                           { { 0x30, 0x00 }, { 0x0F, test } },
+                           opllFreq(two ? 64 : 128, two ? 1 : 0, true), { { 0x08, last } } }));
+            return e.render(1000);
+        };
+        for (bool attack : { false, true }) {
+            const std::string what = attack ? "attack" : "decay";
+            auto bit3 = [&](int rate, uint8_t last) { return run(attack, rate, 0x08, last); };
+            // 進まない EG の音。アタックなら無音のまま、減衰なら頂点のまま
+            Out held = run(attack, 0, 0x00, 0x00);
+            check("OPLLEX: 0Fh bit 3 stops an " + std::string(attack ? "" : "envelope in ") + what + " below rate 44",
+                  same(bit3(42, 0x00), held) && same(bit3(42, 0x04), held) &&
+                  !same(run(attack, 42, 0x00, 0x00), held));
+            check("OPLLEX: 0Fh bit 3 with D2 = 0 takes rates 50 and 54 to the next one, " + what,
+                  same(bit3(50, 0x00), bit3(52, 0x00)) && same(bit3(54, 0x00), bit3(56, 0x00)) &&
+                  !same(bit3(48, 0x00), bit3(52, 0x00)));
+            check("OPLLEX: 0Fh bit 3 with D2 = 1 takes rates 50 and 54 to the one below, " + what,
+                  same(bit3(50, 0x04), bit3(48, 0x04)) && same(bit3(54, 0x04), bit3(52, 0x04)) &&
+                  !same(bit3(48, 0x04), bit3(52, 0x04)));
+            check("OPLLEX: 0Fh bit 3 leaves rates 48 and 52 as they are, " + what,
+                  same(bit3(48, 0x00), run(attack, 48, 0x00, 0x00)) && same(bit3(52, 0x04), run(attack, 52, 0x00, 0x00)));
+            // 速さ 44-47 だけは、アタックと減衰、D2 の 0 と 1 で扱いが分かれる
+            Out r46d0 = bit3(46, 0x00), r46d1 = bit3(46, 0x04);
+            if (attack)
+                check("OPLLEX: 0Fh bit 3 lets an attack at rate 46 go on with either D2, below rate 48",
+                      audible(r46d0) && audible(r46d1) && rms(r46d0.l) < rms(bit3(48, 0x00).l) &&
+                      rms(r46d1.l) < rms(bit3(48, 0x04).l));
+            else
+                check("OPLLEX: 0Fh bit 3 decays at rate 46 as at 48 with D2 = 1, and stops it with D2 = 0",
+                      same(r46d1, bit3(48, 0x04)) && same(r46d0, held));
+        }
     }
 }
 
@@ -1465,15 +1677,9 @@ constexpr double kKeyClickOn = 16384.0 / 4 / 32768;
 
 // Y8960 の PCM の分周器が数えるクロックと、二重バッファを渡す間隔 (クロック)
 constexpr uint32_t kPcmClock = 21477270;
-constexpr uint32_t kPcmPeriod = 1364;
+constexpr uint32_t kPcmPeriod = 1368;
 // 48 kHz でちょうど 10 標本ごとに渡すクロック
 constexpr uint32_t kPcmTenSamples = kPcmPeriod * kRate / 10;
-
-bool allEqual(const Out& o, double v) {
-    for (size_t i = 0; i < o.l.size(); ++i)
-        if (o.l[i] != (float)v || o.r[i] != (float)v) return false;
-    return !o.l.empty();
-}
 
 void testTrpcm() {
     {
@@ -1483,18 +1689,18 @@ void testTrpcm() {
         check("TRPCM: muted after reset, whatever A4h holds", allEqual(e.render(), 0.0));
     }
     {
-        Out twin = play("TRPCM", kPcmClock, { { 0xA5, 0x02 } });
-        Out single = play("TRPCM", kPcmClock, { { 0xA5, 0x03 } });
+        Out single = play("TRPCM", kPcmClock, { { 0xA5, 0x02 } });
+        Out twin = play("TRPCM", kPcmClock, { { 0xA5, 0x03 } });
         check("TRPCM: unmuted with nothing written gives 0 (the buffers reset to 127)",
               allEqual(twin, 0.0) && allEqual(single, 0.0));
     }
 
-    // A5h = 03h: ミュートを外し、二重バッファを使わない
+    // A5h = 02h: ミュートを外し、二重バッファを使わない
     bool levels = true;
     for (uint8_t x : { 0x00, 0x40, 0x7F, 0x80, 0xFF }) {
         Engine e;
         uint32_t id = e.add("TRPCM", kPcmClock);
-        e.write(id, { { 0xA5, 0x03 }, { 0xA4, x } });
+        e.write(id, { { 0xA5, 0x02 }, { 0xA4, x } });
         if (!allEqual(e.render(100), pcmLevel(x))) {
             std::printf("  A4h = %02Xh\n", x);
             levels = false;
@@ -1504,7 +1710,7 @@ void testTrpcm() {
     {
         Engine e;
         uint32_t id = e.add("TRPCM", kPcmClock);
-        e.write(id, { { 0xA5, 0x03 }, { 0xA4, 0x00 } });
+        e.write(id, { { 0xA5, 0x02 }, { 0xA4, 0x00 } });
         Out a = e.render(5);
         e.write(id, { { 0xA4, 0xFF } });
         Out b = e.render(5);
@@ -1512,18 +1718,18 @@ void testTrpcm() {
               allEqual(a, pcmLevel(0x00)) && allEqual(b, pcmLevel(0xFF)));
     }
 
-    // 二重バッファ (A5h = 02h)。A4h は、リセットから 1364 クロックごとに出力へ渡る。
+    // 二重バッファ (A5h = 03h)。A4h は、リセットから 1368 クロックごとに出力へ渡る。
     // 途中の書き込みは数え直させない
     {
         Engine e;
         uint32_t id = e.add("TRPCM", kPcmTenSamples);
-        e.write(id, { { 0xA5, 0x02 }, { 0xA4, 0x00 } });
+        e.write(id, { { 0xA5, 0x03 }, { 0xA4, 0x00 } });
         Out first = e.render(10);
         Out second = e.render(5);
         e.write(id, { { 0xA4, 0xFF } });
         Out held = e.render(5);
         Out third = e.render(10);
-        check("TRPCM: double buffer hands A4h over every 1364 clocks from reset",
+        check("TRPCM: double buffer hands A4h over every 1368 clocks from reset",
               allEqual(first, 0.0) && allEqual(second, pcmLevel(0x00)) &&
               allEqual(held, pcmLevel(0x00)) && allEqual(third, pcmLevel(0xFF)));
     }
@@ -1531,9 +1737,9 @@ void testTrpcm() {
     {
         Engine e;
         uint32_t id = e.add("TRPCM", kPcmClock);
-        e.write(id, { { 0xA5, 0x02 }, { 0xA4, 0x00 } });
+        e.write(id, { { 0xA5, 0x03 }, { 0xA4, 0x00 } });
         Out o = e.render(8);
-        const double handover = (double)kPcmPeriod / kPcmClock * kRate;  // 標本の数で 3.048
+        const double handover = (double)kPcmPeriod / kPcmClock * kRate;  // 標本の数で 3.057
         double worst = 0.0;
         for (int n = 0; n < 8; ++n) {
             const double share = std::fmin(1.0, std::fmax(0.0, n + 1 - handover));
@@ -1546,22 +1752,22 @@ void testTrpcm() {
     {
         Engine e;
         uint32_t id = e.add("TRPCM", kPcmClock);
-        e.write(id, { { 0xA5, 0x01 }, { 0xA4, 0x00 } });
+        e.write(id, { { 0xA5, 0x00 }, { 0xA4, 0x00 } });
         Out muted = e.render(5);
-        e.write(id, { { 0xA5, 0x03 } });
+        e.write(id, { { 0xA5, 0x02 } });
         Out open = e.render(5);
-        e.write(id, { { 0xA5, 0x01 } });
+        e.write(id, { { 0xA5, 0x00 } });
         Out again = e.render(5);
         check("TRPCM: A5h b1 = 0 mutes", allEqual(muted, 0.0) && allEqual(open, pcmLevel(0x00)) &&
                                           allEqual(again, 0.0));
     }
-    // RTL は SEL で録音入力 (無音に固定) を出すつもりで 127 − 0 の直流を出す。こちらは無音にした
+    // SEL は録音入力を出力へ回す。Y8960 ではその入力が無音に固定してある
     {
         Engine e;
         uint32_t id = e.add("TRPCM", kPcmClock);
-        e.write(id, { { 0xA5, 0x0B }, { 0xA4, 0x00 } });
+        e.write(id, { { 0xA5, 0x0A }, { 0xA4, 0x00 } });
         Out single = e.render(100);
-        e.write(id, { { 0xA5, 0x0A } });
+        e.write(id, { { 0xA5, 0x0B } });
         Out twin = e.render(100);
         check("TRPCM: SEL (A5h b3) gives silence", allEqual(single, 0.0) && allEqual(twin, 0.0));
     }
@@ -1577,14 +1783,14 @@ void testTrpcm() {
             o.r.insert(o.r.end(), p.r.begin(), p.r.end());
             return o;
         };
-        Out plain = run(0x03);
+        Out plain = run(0x02);
         check("TRPCM: FILT, SMPL and A5h b7-b5 change nothing",
-              !allEqual(plain, 0.0) && same(run(0xF7), plain));
+              !allEqual(plain, 0.0) && same(run(0xF6), plain));
     }
     {
         Engine e;
         uint32_t id = e.add("TRPCM", kPcmClock);
-        e.write(id, { { 0xA5, 0x03 }, { 0xA4, 0x40 } });
+        e.write(id, { { 0xA5, 0x02 }, { 0xA4, 0x40 } });
         for (int r = 0; r < 0x100; ++r)
             if (r != 0xA4 && r != 0xA5) e.write(id, { { (uint8_t)r, 0x00 } });
         check("TRPCM: other I/O addresses change nothing", allEqual(e.render(100), pcmLevel(0x40)));
@@ -1611,8 +1817,8 @@ void testKeyclick() {
           allEqual(after({ { 0xAA, 0x80 }, { 0xAB, 0x0C }, { 0xAB, 0x00 }, { 0xAB, 0x01 } }), kKeyClickOn) &&
           allEqual(after({ { 0xAA, 0x00 }, { 0xAB, 0x0D }, { 0xAB, 0x03 } }), 0.0));
     check("KEYCLICK: ABh mode set (b7 = 1) clears port C bit 7",
-          allEqual(after({ { 0xAA, 0x80 }, { 0xAB, 0x82 } }), 0.0) &&
-          allEqual(after({ { 0xAA, 0x80 }, { 0xAB, 0x8F } }), 0.0));
+          allEqual(after({ { 0xAA, 0x80 } }), kKeyClickOn) && allEqual(after({ { 0xAB, 0x82 } }), 0.0) &&
+          allEqual(after({ { 0xAA, 0x80 } }), kKeyClickOn) && allEqual(after({ { 0xAB, 0x8F } }), 0.0));
 
     Regs junk;
     for (int r = 0; r < 0x100; ++r)
@@ -1622,6 +1828,40 @@ void testKeyclick() {
 
     // RTL のミキサーは直流を切るが、こちらは SSG と同じく切らない
     check("KEYCLICK: the level holds for a second (no DC cut)", allEqual(e.render(kRate), kKeyClickOn));
+
+    // RTL は、1 になったパルスを 42.95454 MHz の 512 クロックは保つ (約 11.9 µs)。
+    // 出力の 1 サンプルより短い分は、そのサンプルの時間の平均になる
+    {
+        auto pulse = [](uint32_t rate, uint32_t high) {
+            Engine p(rate);
+            uint32_t pid = p.add("KEYCLICK");
+            p.write(pid, { { 0xAB, 0x0F } });
+            Out o;
+            if (high) o = p.render(high);
+            p.write(pid, { { 0xAB, 0x0E } });
+            append(o, p.render(4));
+            return o;
+        };
+        auto matches = [](const Out& o, std::initializer_list<double> want) {
+            size_t i = 0;
+            bool ok = o.l == o.r;
+            for (double w : want) ok = ok && std::fabs(o.l[i++] - w * kKeyClickOn) <= 0.5 / 32768 + 1e-9;
+            for (; i < o.l.size(); ++i) ok = ok && o.l[i] == 0.0f;
+            return ok;
+        };
+        const double held = 512.0 / 42954540.0;
+        check("KEYCLICK: a pulse shorter than a sample sounds for 512 clocks of the RTL",
+              matches(pulse(48000, 0), { held * 48000 }) && matches(pulse(96000, 0), { 1.0, held * 96000 - 1.0 }));
+        check("KEYCLICK: a pulse longer than that is not stretched",
+              matches(pulse(48000, 1), { 1.0 }) && matches(pulse(96000, 2), { 1.0, 1.0 }));
+
+        Engine again;
+        uint32_t aid = again.add("KEYCLICK");
+        again.write(aid, { { 0xAB, 0x0F } });
+        again.render(2);
+        again.write(aid, { { 0xAB, 0x0F }, { 0xAB, 0x0E } });
+        check("KEYCLICK: writing 1 over 1 does not start a new pulse", allEqual(again.render(4), 0.0));
+    }
 
     check("KEYCLICK: clock is not used",
           same(play("KEYCLICK", 1, { { 0xAA, 0x80 } }), play("KEYCLICK", kClock, { { 0xAA, 0x80 } })));
@@ -1643,6 +1883,8 @@ int main(int argc, char** argv) {
     testOpllex();
     testOpllexPan();
     testOpllexSustainLevel();
+    testOpllexVibrato();
+    testOpllexTestRegister();
     testConverterPhase();
     testOpl2exFm();
     testOpl2exAdpcm();

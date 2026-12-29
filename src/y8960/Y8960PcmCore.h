@@ -3,10 +3,11 @@
    MIT License, as the rest of this repository.
 
    Written from the behaviour of the cartridge's RTL (tr_pcm.v as of
-   hra1129/Y8960_Cartridge v0.9.19). No code is taken from it. Only what
+   hra1129/Y8960_Cartridge v0.9.23). No code is taken from it. Only what
    reaches the sound output is modelled: the sample-and-hold, the comparator
-   and the 2 bit counter are read back only by the built-in build of the RTL,
-   and FmEngineApi has no reads.
+   and the 2 bit counter are only read back, and FmEngineApi has no reads. The
+   mute bit of the RTL silences the whole cartridge; here it silences only this
+   chip, as the others are separate instances.
 
    The caller decodes the I/O address: Y8960PCM_writeData is A4h and
    Y8960PCM_writeControl is A5h.

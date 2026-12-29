@@ -431,14 +431,14 @@ static std::unique_ptr<ChipEntry> createChip(
         break;
 
     case ChipKind::TRPCM:
-        // clock は二重バッファを 1364 クロックごとに渡す分周器が数えるクロック
+        // clock は二重バッファを 1368 クロックごとに渡す分周器が数えるクロック
         e->trpcm = Y8960PCM_new(e->clock, sample_rate);
         if (!e->trpcm) return nullptr;
         break;
 
     case ChipKind::KEYCLICK:
-        // 時間で変わるものを持たないので clock は使わない
-        e->keyclick = Y8960KEYCLICK_new();
+        // 時間で変わるのは、RTL が自分のクロックで数えるパルスの最短の長さだけなので、clock は使わない
+        e->keyclick = Y8960KEYCLICK_new(sample_rate);
         if (!e->keyclick) return nullptr;
         break;
     }
