@@ -22,8 +22,10 @@
    envelope sits at SL, so SL = 0 holds the peak whatever DR is.
 
    Follows the Y8960 RTL (IKAOPLL) where emu2413 v1.7.1 differs: the vibrato
-   in block 0, and bits 0, 1 and 3 of the test register (0Fh). A real YM2413
-   does the same as the RTL.
+   in block 0, and bits 0, 1 and 3 of the test register (0Fh), where a real
+   YM2413 does the same as the RTL; and the phases of HH and CYM, which start
+   over at key-on, and the sample from which HH takes them. No real chip was
+   measured for the latter.
 */
 #ifndef _Y8960_OPLL_CORE_H_
 #define _Y8960_OPLL_CORE_H_
@@ -78,7 +80,6 @@ typedef struct __Y8960OPLL_SLOT {
   uint16_t *wave_table; /* wave table */
   uint32_t pg_phase;    /* pg phase */
   uint32_t pg_out;      /* pg output, as index of wave table */
-  uint8_t pg_keep;      /* if 1, pg_phase is preserved when key-on */
   uint16_t blk_fnum;    /* (block << 9) | f-number */
   uint16_t fnum;        /* f-number (9 bits) */
   uint8_t blk;          /* block (3 bits) */
@@ -159,7 +160,9 @@ typedef struct __Y8960OPLL {
   uint8_t lfo_am;
 
   uint32_t noise;
-  uint8_t short_noise;
+  uint8_t short_noise;    /* the bit CYM takes */
+  uint8_t hat_noise;      /* the bit HH takes */
+  uint8_t hat_noise_prev; /* the same bit before the HH phase of this sample is latched */
 
   int32_t patch_number[9];
   /* Which preset ROM each channel reads its voice from. */

@@ -585,7 +585,6 @@ static void commit_slot_update(Y8960OPLL_SLOT *slot) {
 static void reset_slot(Y8960OPLL_SLOT *slot, int number) {
   slot->number = number;
   slot->type = number % 2;
-  slot->pg_keep = 0;
   slot->wave_table = wave_table_map[0];
   slot->pg_phase = 0;
   slot->output[0] = 0;
@@ -748,11 +747,9 @@ static INLINE void update_rhythm_mode(Y8960OPLL *opll) {
 
     if (new_rhythm_mode) {
       opll->slot[SLOT_HH].type = 3;
-      opll->slot[SLOT_HH].pg_keep = 1;
       opll->slot[SLOT_SD].type = 3;
       opll->slot[SLOT_TOM].type = 3;
       opll->slot[SLOT_CYM].type = 3;
-      opll->slot[SLOT_CYM].pg_keep = 1;
       set_patch(opll, 6, 16);
       set_patch(opll, 7, 17);
       set_patch(opll, 8, 18);
@@ -760,11 +757,9 @@ static INLINE void update_rhythm_mode(Y8960OPLL *opll) {
       set_slot_volume(&opll->slot[SLOT_TOM], ((opll->reg[0x38] >> 4) & 15) << 2);
     } else {
       opll->slot[SLOT_HH].type = 0;
-      opll->slot[SLOT_HH].pg_keep = 0;
       opll->slot[SLOT_SD].type = 1;
       opll->slot[SLOT_TOM].type = 0;
       opll->slot[SLOT_CYM].type = 1;
-      opll->slot[SLOT_CYM].pg_keep = 0;
       set_patch(opll, 6, opll->reg[0x36] >> 4);
       set_patch(opll, 7, opll->reg[0x37] >> 4);
       set_patch(opll, 8, opll->reg[0x38] >> 4);
@@ -820,10 +815,7 @@ static void update_noise(Y8960OPLL *opll, int cycle) {
   }
 }
 
-static void update_short_noise(Y8960OPLL *opll) {
-  const uint32_t pg_hh = opll->slot[SLOT_HH].pg_out;
-  const uint32_t pg_cym = opll->slot[SLOT_CYM].pg_out;
-
+static INLINE uint8_t calc_short_noise(uint32_t pg_hh, uint32_t pg_cym) {
   const uint8_t h_bit2 = BIT(pg_hh, PG_BITS - 8);
   const uint8_t h_bit7 = BIT(pg_hh, PG_BITS - 3);
   const uint8_t h_bit3 = BIT(pg_hh, PG_BITS - 7);
@@ -831,7 +823,7 @@ static void update_short_noise(Y8960OPLL *opll) {
   const uint8_t c_bit3 = BIT(pg_cym, PG_BITS - 7);
   const uint8_t c_bit5 = BIT(pg_cym, PG_BITS - 5);
 
-  opll->short_noise = (h_bit2 ^ h_bit7) | (h_bit3 ^ c_bit5) | (c_bit3 ^ c_bit5);
+  return (h_bit2 ^ h_bit7) | (h_bit3 ^ c_bit5) | (c_bit3 ^ c_bit5);
 }
 
 static INLINE void calc_phase(Y8960OPLL_SLOT *slot, int32_t pm_phase, uint8_t reset) {
@@ -960,10 +952,8 @@ static INLINE void calc_envelope(Y8960OPLL_SLOT *slot, Y8960OPLL_SLOT *buddy, ui
     if (slot->eg_out >= EG_MAX && (eg_counter & mask) == 0) {
       start_envelope(slot);
       if (slot->type & 1) {
-        if (!slot->pg_keep) {
-          slot->pg_phase = 0;
-        }
-        if (buddy && !buddy->pg_keep) {
+        slot->pg_phase = 0;
+        if (buddy) {
           buddy->pg_phase = 0;
         }
       }
@@ -1090,17 +1080,22 @@ static INLINE int16_t calc_slot_cym(Y8960OPLL *opll) {
   return to_linear(opll, slot->wave_table[phase], slot, 0);
 }
 
+static INLINE uint32_t hat_phase(uint8_t short_noise, uint32_t noise) {
+  if (short_noise)
+    return (noise & 1) ? 0x2d0 : 0x234;
+  else
+    return (noise & 1) ? 0x34 : 0xd0;
+}
+
 static INLINE int16_t calc_slot_hat(Y8960OPLL *opll) {
   Y8960OPLL_SLOT *slot = MOD(opll, 7);
 
-  uint32_t phase;
+  // The RTL (IKAOPLL) addresses its sine ROM with bits 5-1 of the phase on the clock edge that latches this sample's HH
+  // phase, so those bits still come from the sample before. The other bits are read after the edge.
+  const uint32_t phase = (hat_phase(opll->hat_noise, opll->noise) & ~0x3eu) |
+                         (hat_phase(opll->hat_noise_prev, opll->noise) & 0x3eu);
 
-  if (opll->short_noise)
-    phase = (opll->noise & 1) ? _PD(0x2d0) : _PD(0x234);
-  else
-    phase = (opll->noise & 1) ? _PD(0x34) : _PD(0xd0);
-
-  return to_linear(opll, slot->wave_table[phase], slot, 0);
+  return to_linear(opll, slot->wave_table[_PD(phase)], slot, 0);
 }
 
 #define _MO(x) (-(x) >> 1)
@@ -1108,11 +1103,18 @@ static INLINE int16_t calc_slot_hat(Y8960OPLL *opll) {
 
 static void update_output(Y8960OPLL *opll) {
   int16_t *out;
+  uint32_t pg_cym;
   int i;
 
+  pg_cym = opll->slot[SLOT_CYM].pg_out;
+  opll->hat_noise_prev = opll->short_noise;
+
   update_ampm(opll);
-  update_short_noise(opll);
   update_slots(opll);
+
+  // HH comes before CYM in the slot order, so it sees the CYM phase of the sample before.
+  opll->hat_noise = calc_short_noise(opll->slot[SLOT_HH].pg_out, pg_cym);
+  opll->short_noise = calc_short_noise(opll->slot[SLOT_HH].pg_out, opll->slot[SLOT_CYM].pg_out);
 
   out = opll->ch_out;
 

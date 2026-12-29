@@ -703,12 +703,13 @@ void testOpllexPan() {
         Regs pans;
         for (int ch = 6; ch < 9; ++ch)
             pans.push_back({ (uint8_t)(0x50 + ch), (uint8_t)(ch == d.ch ? 1 : 255) });
-        Out all  = play("OPLLEX", concat({ pans, opllRhythmKeys(0x1F) }));
+        // 打つ音は揃える。HH と CYM の波は、もう片方を打ったかどうかで変わる
+        Out here = play("OPLLEX", concat({ pans, opllRhythmKeys(d.keys) }));
         Out only = play("OPLLEX", concat({ opllexPan(6, 1), opllexPan(7, 1), opllexPan(8, 1),
                                            opllRhythmKeys(d.keys) }));
         // 左端の倍率 1 は定位を持たない音の倍率と同じなので、R が 0 であることも見る
         check(std::string("OPLLEX: ") + d.what,
-              rms(only.l) > kSilent && allZero(only.r) && all.l == only.l);
+              rms(only.l) > kSilent && allZero(only.r) && same(here, only));
     }
 }
 
@@ -806,6 +807,68 @@ void testOpllexVibrato() {
     }
 }
 
+// 減衰の無い OPLLEX の 1 音が、左端か右端の定位で、この位相 (1 周が 400h) の正弦の高さにあるか
+bool opllAtPhase(float v, int phase) {
+    return std::fabs(v - 4084.0 / 32768 * std::sin((phase + 0.5) * 3.14159265358979 / 512)) < 8.0 / 32768;
+}
+
+// HH と CYM の波。どちらも打つと位相が頭に戻り、波は 2 つの位相の桁を混ぜて決まる。HH に入る
+// CYM の位相と、HH の位相の下の桁は、1 サンプル前のもの。期待値は Y8960 の RTL (IKAOPLL) を
+// 走らせて得た列で、打った 20 サンプル後から 128 サンプル
+void testOpllexHat() {
+    struct Steps { Regs freq; const char* hh; const char* cym; };
+    const Steps steps[] = {
+        { { { 0x17, 0x50 }, { 0x27, 0x05 }, { 0x18, 0xC0 }, { 0x28, 0x01 } },
+          "3331233333333333333333333023333312333333333310233310210233310233"
+          "3333333102331023333333333333333333023331023333333333323333123310",
+          "1111011111111111111111111001111110111111111110011110010011110011"
+          "1111111100111001111111111111111111001111001111111111101111101110" },
+        { { { 0x17, 0x3B }, { 0x27, 0x07 }, { 0x18, 0xC7 }, { 0x28, 0x06 } },
+          "3123312333333123332313333323333333313333323333312333333123312333"
+          "3331233333312333333333333133333231331232313331233333313331233333",
+          "1101110111111101110111111101111111111111101111110111111101110111"
+          "1111011111110111111111111111111011111010111111011111111111011111" },
+    };
+    // 列の 0-3 が指す HH の位相。1 つ目はノイズが 1 のとき、2 つ目は 0 のとき
+    const int hhPhase[4][2] = { { 0x0D0, 0x034 }, { 0x0F4, 0x010 }, { 0x210, 0x2F4 }, { 0x234, 0x2D0 } };
+    const int cymPhase[2] = { 0x100, 0x300 };
+
+    auto hit = [](const Steps& s, uint8_t test) {
+        OpllexDirect e;
+        // HH を左、CYM を右に分ける
+        e.put(concat({ { { 0x0F, test }, { 0x37, 0x00 }, { 0x38, 0x00 }, { 0x57, 1 }, { 0x58, 255 } },
+                       s.freq, { { 0x0E, 0x20 } } }));
+        e.render(100);
+        e.put({ { 0x0E, 0x23 } });
+        return e.render(256);
+    };
+    // 列が始まる位置。最後まで合う所が無ければ -1
+    auto follows = [](const char* want, const std::vector<float>& v, const std::function<bool(float, int)>& at) {
+        const int n = (int)std::strlen(want);
+        for (int from = 0; from < 40; ++from) {
+            int i = 0;
+            while (i < n && at(v[from + i], want[i] - '0')) ++i;
+            if (i == n) return from;
+        }
+        return -1;
+    };
+    bool held = true, moving = true, cym = true;
+    for (const Steps& s : steps) {
+        Out one = hit(s, 0x03), noisy = hit(s, 0x01);
+        const int at = follows(s.hh, one.l, [&](float v, int c) { return opllAtPhase(v, hhPhase[c][0]); });
+        held = held && at >= 0;
+        moving = moving && !same(one, noisy) && follows(s.hh, noisy.l, [&](float v, int c) {
+            return opllAtPhase(v, hhPhase[c][0]) || opllAtPhase(v, hhPhase[c][1]);
+        }) >= 0;
+        const int cymAt = follows(s.cym, one.r, [&](float v, int c) { return opllAtPhase(v, cymPhase[c]); });
+        // CYM は RTL の最後のスロットで、波が出るのは次のサンプルに入ってから。その分、列の頭は 1 つ早い
+        cym = cym && cymAt >= 0 && (at < 0 || cymAt == at - 1);
+    }
+    check("OPLLEX: HH goes through the RTL's phases from the key on, noise = 1", held);
+    check("OPLLEX: HH goes through the RTL's phases from the key on, with the noise running", moving);
+    check("OPLLEX: CYM goes through the RTL's phases from the key on", cym);
+}
+
 // テストレジスタ (0Fh) の bit0・1・3。どれも Y8960 の RTL (IKAOPLL) を走らせて得た振る舞い
 void testOpllexTestRegister() {
     // --- bit0: 減衰の和 (EG、TL、AM) を 0 にする。EG は裏で進み続ける
@@ -872,9 +935,8 @@ void testOpllexTestRegister() {
         check("OPLLEX: the noise runs again once 0Fh bit 1 is cleared", !repeats(0x03, 0x01));
     }
     {
-        // ノイズの 0 と 1 のどちらに固まるかは、SD と HH が通る位相で分かる。RTL の式で 1 を入れると、
-        // SD は 100h と 200h、HH は 0D0h と 234h。期待値は、その位相の正弦。57h は、中央の定位で
-        // 掛かる係数を外す
+        // ノイズの 0 と 1 のどちらに固まるかは、SD が通る位相で分かる (HH は testOpllexHat で見る)。
+        // RTL の式で 1 を入れると 100h と 200h
         auto holds = [](uint8_t key, int phase1, int phase2) {
             OpllexDirect e;
             e.put({ { 0x0F, 0x03 }, { 0x17, 0x00 }, { 0x27, 0x09 }, { 0x37, 0x00 }, { 0x57, 0x01 },
@@ -882,14 +944,13 @@ void testOpllexTestRegister() {
             e.render(256);
             Out o = e.render(1024);
             auto count = [&](int phase) {
-                const double want = 4084.0 / 32768 * std::sin((phase + 0.5) * 3.14159265358979 / 512);
-                return std::count_if(o.l.begin(), o.l.end(), [&](double v) { return std::fabs(v - want) < 8.0 / 32768; });
+                return std::count_if(o.l.begin(), o.l.end(), [&](float v) { return opllAtPhase(v, phase); });
             };
             const auto n1 = count(phase1), n2 = count(phase2);
             return n1 > 0 && n2 > 0 && n1 + n2 == (std::ptrdiff_t)o.l.size();
         };
-        check("OPLLEX: 0Fh bit 1 holds SD and HH at the phases that the RTL's noise = 1 selects",
-              holds(0x28, 0x100, 0x200) && holds(0x21, 0x0D0, 0x234));
+        check("OPLLEX: 0Fh bit 1 holds SD at the phases that the RTL's noise = 1 selects",
+              holds(0x28, 0x100, 0x200));
     }
 
     // --- bit3: LFO を毎サンプル進め、EG の分周の上の桁を、最後に書いた値の D2 で埋める
@@ -1907,6 +1968,7 @@ int main(int argc, char** argv) {
     testOpllexPan();
     testOpllexSustainLevel();
     testOpllexVibrato();
+    testOpllexHat();
     testOpllexTestRegister();
     testConverterPhase();
     testOpl2exFm();
