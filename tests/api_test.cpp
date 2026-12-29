@@ -812,6 +812,17 @@ bool opllAtPhase(float v, int phase) {
     return std::fabs(v - 4084.0 / 32768 * std::sin((phase + 0.5) * 3.14159265358979 / 512)) < 8.0 / 32768;
 }
 
+// 数字の列 want が v の中で始まる位置 (0-39)。at は、値がその数字に当たるか。最後まで合う所が無ければ -1
+int follows(const char* want, const std::vector<float>& v, const std::function<bool(float, int)>& at) {
+    const int n = (int)std::strlen(want);
+    for (int from = 0; from < 40; ++from) {
+        int i = 0;
+        while (i < n && at(v[from + i], want[i] - '0')) ++i;
+        if (i == n) return from;
+    }
+    return -1;
+}
+
 // HH と CYM の波。どちらも打つと位相が頭に戻り、波は 2 つの位相の桁を混ぜて決まる。HH に入る
 // CYM の位相と、HH の位相の下の桁は、1 サンプル前のもの。期待値は Y8960 の RTL (IKAOPLL) を
 // 走らせて得た列で、打った 20 サンプル後から 128 サンプル
@@ -842,16 +853,6 @@ void testOpllexHat() {
         e.put({ { 0x0E, 0x23 } });
         return e.render(256);
     };
-    // 列が始まる位置。最後まで合う所が無ければ -1
-    auto follows = [](const char* want, const std::vector<float>& v, const std::function<bool(float, int)>& at) {
-        const int n = (int)std::strlen(want);
-        for (int from = 0; from < 40; ++from) {
-            int i = 0;
-            while (i < n && at(v[from + i], want[i] - '0')) ++i;
-            if (i == n) return from;
-        }
-        return -1;
-    };
     bool held = true, moving = true, cym = true;
     for (const Steps& s : steps) {
         Out one = hit(s, 0x03), noisy = hit(s, 0x01);
@@ -867,6 +868,53 @@ void testOpllexHat() {
     check("OPLLEX: HH goes through the RTL's phases from the key on, noise = 1", held);
     check("OPLLEX: HH goes through the RTL's phases from the key on, with the noise running", moving);
     check("OPLLEX: CYM goes through the RTL's phases from the key on", cym);
+}
+
+// SD の波。SD 自身の位相でなく HH の位相を使うので、SD だけを打っても位相は頭に戻らず、鳴っている間に
+// HH を打つと位相が飛ぶ。期待値は Y8960 の RTL (IKAOPLL) を走らせて得た列で、0 が 100h、1 が 200h。
+// 最後に打った 20 サンプル後から 128 サンプル
+void testOpllexSnare() {
+    struct Steps { Regs freq; const char* alone; const char* jump; };
+    const Steps steps[] = {
+        { { { 0x17, 0x50 }, { 0x27, 0x05 } },
+          "0000000000000000000000000000011111111111111111111111111111111111"
+          "1111111111111111111111111111111111111111111111111111111111111110",
+          "0000000000000000000000000000000000000000000000000000000000000000"
+          "0000000000000111111111111111111111111111111111111111111111111111" },
+        { { { 0x17, 0x3B }, { 0x27, 0x07 } },
+          "1111111111111111111111111111111111111111111111111000000000000000"
+          "0000000000000000000000000000000000000111111111111111111111111111",
+          "0000000000000000000000000000000011111111111111111111111111111111"
+          "1111111111111111111100000000000000000000000000000000000000000000" },
+    };
+    bool alone = true, jump = true;
+    for (const Steps& s : steps) {
+        // ノイズを止め、HH は音量 15 で邪魔にならない大きさにする。RTL では 1 回の書き込みに 3 サンプルかかる
+        auto start = [&](OpllexDirect& e) {
+            e.put(concat({ { { 0x0F, 0x02 }, { 0x37, 0xF0 }, { 0x57, 1 } }, s.freq, { { 0x0E, 0x20 } } }));
+            e.render(103);
+        };
+        auto key = [](OpllexDirect& e, uint8_t keys, uint32_t samples) {
+            e.put({ { 0x0E, (uint8_t)(0x20 | keys) } });
+            return e.render(3 + samples);
+        };
+        // 打ってからの時間も RTL と合うこと。RTL の書き込みにかかる時間は、波が出るまでの遅れと打ち消し合う
+        auto onTime = [](const char* want, const Out& o) {
+            return follows(want, o.l, [](float v, int c) {
+                return c == 0 ? v > 2000.0f / 32768 : std::fabs(v) < 100.0f / 32768;
+            }) == 20;
+        };
+        OpllexDirect a, b;
+        start(a);
+        key(a, 0x01, 200);
+        key(a, 0x00, 37);
+        alone = alone && onTime(s.alone, key(a, 0x08, 200));
+        start(b);
+        key(b, 0x08, 75);
+        jump = jump && onTime(s.jump, key(b, 0x09, 200));
+    }
+    check("OPLLEX: SD hit alone goes on with the phase of HH, as in the RTL", alone);
+    check("OPLLEX: hitting HH starts the phase of a sounding SD over, as in the RTL", jump);
 }
 
 // テストレジスタ (0Fh) の bit0・1・3。どれも Y8960 の RTL (IKAOPLL) を走らせて得た振る舞い
@@ -1969,6 +2017,7 @@ int main(int argc, char** argv) {
     testOpllexSustainLevel();
     testOpllexVibrato();
     testOpllexHat();
+    testOpllexSnare();
     testOpllexTestRegister();
     testConverterPhase();
     testOpl2exFm();

@@ -24,8 +24,8 @@
    Follows the Y8960 RTL (IKAOPLL) where emu2413 v1.7.1 differs: the vibrato
    in block 0, and bits 0, 1 and 3 of the test register (0Fh), where a real
    YM2413 does the same as the RTL; and the phases of HH and CYM, which start
-   over at key-on, and the sample from which HH takes them. No real chip was
-   measured for the latter.
+   over at key-on, the sample from which HH takes them, and SD, which takes the
+   phase of HH. No real chip was measured for these three.
 */
 #ifndef _Y8960_OPLL_CORE_H_
 #define _Y8960_OPLL_CORE_H_

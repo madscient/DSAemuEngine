@@ -1064,7 +1064,9 @@ static INLINE int16_t calc_slot_snare(Y8960OPLL *opll) {
 
   uint32_t phase;
 
-  if (BIT(slot->pg_out, PG_BITS - 2))
+  // As in the RTL (IKAOPLL), this is the phase of HH, not of SD: hitting HH moves a sounding SD, and hitting SD alone
+  // does not start the phase over.
+  if (BIT(opll->slot[SLOT_HH].pg_out, PG_BITS - 2))
     phase = (opll->noise & 1) ? _PD(0x300) : _PD(0x200);
   else
     phase = (opll->noise & 1) ? _PD(0x0) : _PD(0x100);
