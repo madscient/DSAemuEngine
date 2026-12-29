@@ -857,16 +857,39 @@ void testOpllexTestRegister() {
     {
         // SD は、自分の位相の 1 桁とノイズから作る。ノイズが動かなければ、位相の周期 (F = 256、
         // ブロック 4 で 128 サンプル) を繰り返す。bit0 も立てて、減衰で形が変わらないようにする
-        auto repeats = [](uint8_t test) {
+        auto repeats = [](uint8_t test, uint8_t then) {
             OpllexDirect e;
             e.put(concat({ { { 0x0F, test }, { 0x17, 0x00 }, { 0x27, 0x09 }, { 0x37, 0x00 } },
                            { { 0x0E, 0x20 }, { 0x0E, 0x28 } } }));
+            e.render(1024);
+            e.put({ { 0x0F, then } });
             Out o = e.render(1024);
             bool all = audible(o);
             for (size_t i = 256; i + 128 < o.l.size(); ++i) all = all && o.l[i] == o.l[i + 128];
             return all;
         };
-        check("OPLLEX: 0Fh bit 1 stops the noise", repeats(0x03) && !repeats(0x01));
+        check("OPLLEX: 0Fh bit 1 stops the noise", repeats(0x03, 0x03) && !repeats(0x01, 0x01));
+        check("OPLLEX: the noise runs again once 0Fh bit 1 is cleared", !repeats(0x03, 0x01));
+    }
+    {
+        // ノイズの 0 と 1 のどちらに固まるかは、SD と HH が通る位相で分かる。RTL の式で 1 を入れると、
+        // SD は 100h と 200h、HH は 0D0h と 234h。期待値は、その位相の正弦。57h は、中央の定位で
+        // 掛かる係数を外す
+        auto holds = [](uint8_t key, int phase1, int phase2) {
+            OpllexDirect e;
+            e.put({ { 0x0F, 0x03 }, { 0x17, 0x00 }, { 0x27, 0x09 }, { 0x37, 0x00 }, { 0x57, 0x01 },
+                    { 0x18, 0x00 }, { 0x28, 0x09 }, { 0x0E, 0x20 }, { 0x0E, key } });
+            e.render(256);
+            Out o = e.render(1024);
+            auto count = [&](int phase) {
+                const double want = 4084.0 / 32768 * std::sin((phase + 0.5) * 3.14159265358979 / 512);
+                return std::count_if(o.l.begin(), o.l.end(), [&](double v) { return std::fabs(v - want) < 8.0 / 32768; });
+            };
+            const auto n1 = count(phase1), n2 = count(phase2);
+            return n1 > 0 && n2 > 0 && n1 + n2 == (std::ptrdiff_t)o.l.size();
+        };
+        check("OPLLEX: 0Fh bit 1 holds SD and HH at the phases that the RTL's noise = 1 selects",
+              holds(0x28, 0x100, 0x200) && holds(0x21, 0x0D0, 0x234));
     }
 
     // --- bit3: LFO を毎サンプル進め、EG の分周の上の桁を、最後に書いた値の D2 で埋める

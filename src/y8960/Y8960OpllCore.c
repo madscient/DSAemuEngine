@@ -807,8 +807,9 @@ static void update_ampm(Y8960OPLL *opll) {
 static void update_noise(Y8960OPLL *opll, int cycle) {
   int i;
   if (opll->test_flag & 2) {
-    // The state whose next 23 outputs are all 1: test bit 1 feeds 1s to the register.
-    opll->noise = 0x1ff;
+    // The RTL (IKAOPLL) fills its 23 bit register with 1s, but its 1 selects the HH and SD phases that bit 0 = 0
+    // selects here. An all 0 register would never leave 0, so this keeps the bit that is the last to reach bit 0.
+    opll->noise = 0x400000;
     return;
   }
   for (i = 0; i < cycle; i++) {
